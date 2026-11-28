@@ -18,7 +18,7 @@ WORKDIR /app
 
 # Install root full-stack dependencies
 COPY package.json ./
-RUN npm install
+RUN npm install --legacy-peer-deps
 
 # Copy full-stack app source and build React + Vite production bundle
 COPY . .
