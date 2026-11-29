@@ -175,6 +175,44 @@ async function execYtDlp(
   return execFileAsync(cmd.bin, [...cmd.prefixArgs, ...args], options);
 }
 
+async function detectDenoBinary(): Promise<string | null> {
+  const candidates = ['/usr/local/bin/deno', 'deno'];
+  for (const bin of candidates) {
+    try {
+      await execFileAsync(bin, ['--version'], { timeout: 5_000 });
+      return bin;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+let cachedDenoBin: string | null | undefined;
+
+async function resolveDenoBinary(): Promise<string | null> {
+  if (cachedDenoBin !== undefined) return cachedDenoBin;
+  cachedDenoBin = await detectDenoBinary();
+  return cachedDenoBin;
+}
+
+let cachedBgutilServerHome: string | null | undefined;
+
+async function resolveBgutilServerHome(): Promise<string | null> {
+  if (cachedBgutilServerHome !== undefined) return cachedBgutilServerHome;
+  const candidate =
+    process.env.BGUTIL_POT_SERVER_HOME?.trim() || '/opt/bgutil-pot/server';
+  try {
+    await fs.access(path.join(candidate, 'build', 'generate_once.js'));
+    cachedBgutilServerHome = candidate;
+    logger.info('Detected bgutil PO Token script provider', { serverHome: candidate });
+    return cachedBgutilServerHome;
+  } catch {
+    cachedBgutilServerHome = null;
+    return null;
+  }
+}
+
 async function buildYtDlpBaseArgs(
   jobDir?: string,
   options?: { forceIpv4?: boolean }
@@ -184,7 +222,6 @@ async function buildYtDlpBaseArgs(
   const args = [
     ...(forceIpv4 ? ['--force-ipv4'] : []),
     '--no-playlist',
-    '--no-warnings',
     '--retries',
     '3',
     '--fragment-retries',
@@ -193,15 +230,26 @@ async function buildYtDlpBaseArgs(
     '2',
   ];
 
-  // Enable Node.js JS challenge solver (EJS) automatically when yt-dlp supports it so
-  // YouTube serves full 1080p/1440p/4K formats instead of returning HTTP 403 or 360p-only.
+  // Enable Deno (preferred by yt-dlp-ejs) and Node.js JS challenge solvers automatically so
+  // YouTube serves full 1080p/1440p/4K formats instead of dropping streams or returning 403.
   if (cmd?.supportsJsRuntimes) {
+    const denoBin = await resolveDenoBinary();
+    if (denoBin) {
+      const denoArg = process.platform === 'win32' ? 'deno' : `deno:${denoBin}`;
+      args.push('--js-runtimes', denoArg);
+    }
     // On Windows avoid embedding spaces/drive-letter colons (C:\Program Files\...) in RUNTIME:PATH
     const jsRuntimeArg = process.platform === 'win32' ? 'node' : `node:${process.execPath}`;
     args.push('--js-runtimes', jsRuntimeArg);
   }
   if (cmd?.supportsRemoteComponents) {
     args.push('--remote-components', 'ejs:github');
+  }
+
+  // Wire local bgutil-ytdlp-pot-provider script backend when installed in Docker/server
+  const bgutilHome = await resolveBgutilServerHome();
+  if (bgutilHome) {
+    args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
   }
 
   const cookiesFile = await resolveCookiesFile(jobDir);
@@ -338,6 +386,14 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
     name: 'best-any-fallback',
     extraArgs: [],
     format: YTDLP_BEST_QUALITY_FORMAT,
+    sort: YTDLP_QUALITY_SORT,
+    isLowResFallback: true,
+  },
+  {
+    // 9. Multi-client resilient fallback (tv/web_safari/mweb) when default web SABR skips formats
+    name: 'multi-client-any-fallback',
+    extraArgs: ['--extractor-args', 'youtube:player_client=tv,web_safari,mweb'],
+    format: 'bv*+ba/b',
     sort: YTDLP_QUALITY_SORT,
     isLowResFallback: true,
   },

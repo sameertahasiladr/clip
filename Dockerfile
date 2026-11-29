@@ -1,18 +1,31 @@
 FROM node:22-bookworm-slim
 
-# Install ffmpeg, fonts for burned-in ASS captions, python3, curl, and latest yt-dlp
+# Install ffmpeg, fonts for burned-in ASS captions, python3 + venv/pip, git, unzip, curl
+# Pre-install yt-dlp[default] (includes yt-dlp-ejs & curl_cffi), bgutil-ytdlp-pot-provider,
+# Deno (recommended JS runtime for yt-dlp-ejs), and the Node.js bgutil PO Token script provider.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       ffmpeg \
       python3 \
+      python3-pip \
+      python3-venv \
+      git \
+      unzip \
       ca-certificates \
       curl \
       fonts-dejavu-core \
       fonts-liberation && \
-    curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
-    chmod a+rx /usr/local/bin/yt-dlp && \
+    python3 -m venv /opt/ytdlp-venv && \
+    /opt/ytdlp-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider && \
+    ln -sf /opt/ytdlp-venv/bin/yt-dlp /usr/local/bin/yt-dlp && \
+    (curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh || true) && \
+    (git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-pot && \
+      cd /opt/bgutil-pot/server && npm ci && npx tsc || true) && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/usr/local/bin:${PATH}"
+ENV BGUTIL_POT_SERVER_HOME="/opt/bgutil-pot/server"
 
 WORKDIR /app
 
