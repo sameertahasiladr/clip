@@ -1582,6 +1582,8 @@ async function streamUrlToLocalFile(params: {
   targetPath: string;
   userAgent: string;
   cookieHeader?: string;
+  referer?: string;
+  origin?: string;
 }): Promise<void> {
   const family = extractIpFamilyFromGoogleVideoUrl(params.url);
   const res = await openHttpsStreamWithRedirects({
@@ -1592,6 +1594,8 @@ async function streamUrlToLocalFile(params: {
       Accept: '*/*',
       'Accept-Encoding': 'identity',
       ...(params.cookieHeader ? { Cookie: params.cookieHeader } : {}),
+      ...(params.referer ? { Referer: params.referer } : {}),
+      ...(params.origin ? { Origin: params.origin } : {}),
     },
     family,
     timeoutMs: 30 * 60_000,
@@ -1617,9 +1621,20 @@ export async function downloadYouTubeStreamsToFile(params: {
   isHls?: boolean;
   userAgent: string;
   cookieHeader?: string;
+  referer?: string;
+  origin?: string;
   jobDir: string;
 }): Promise<string> {
-  const { videoStreamUrl, audioStreamUrl, isHls, userAgent, cookieHeader, jobDir } = params;
+  const {
+    videoStreamUrl,
+    audioStreamUrl,
+    isHls,
+    userAgent,
+    cookieHeader,
+    referer,
+    origin,
+    jobDir,
+  } = params;
 
   if (!isTrustedGoogleVideoStreamUrl(videoStreamUrl)) {
     throw new Error('Refused untrusted video stream URL.');
@@ -1638,10 +1653,15 @@ export async function downloadYouTubeStreamsToFile(params: {
   }
 
   if (isHls) {
+    const headerLines = [
+      ...(cookieHeader ? [`Cookie: ${cookieHeader}`] : []),
+      ...(referer ? [`Referer: ${referer}`] : []),
+      ...(origin ? [`Origin: ${origin}`] : []),
+    ];
     const hlsInputOpts = [
       '-user_agent',
       userAgent,
-      ...(cookieHeader ? ['-headers', `Cookie: ${cookieHeader}\r\n`] : []),
+      ...(headerLines.length > 0 ? ['-headers', `${headerLines.join('\r\n')}\r\n`] : []),
     ];
 
     const ffmpegArgs = audioStreamUrl
@@ -1686,6 +1706,8 @@ export async function downloadYouTubeStreamsToFile(params: {
       targetPath: outputPath,
       userAgent,
       cookieHeader,
+      referer,
+      origin,
     });
   } else {
     const tempVideo = path.resolve(resolvedBase, 'video-only.bin');
@@ -1698,8 +1720,22 @@ export async function downloadYouTubeStreamsToFile(params: {
     }
 
     await Promise.all([
-      streamUrlToLocalFile({ url: videoStreamUrl, targetPath: tempVideo, userAgent, cookieHeader }),
-      streamUrlToLocalFile({ url: audioStreamUrl, targetPath: tempAudio, userAgent, cookieHeader }),
+      streamUrlToLocalFile({
+        url: videoStreamUrl,
+        targetPath: tempVideo,
+        userAgent,
+        cookieHeader,
+        referer,
+        origin,
+      }),
+      streamUrlToLocalFile({
+        url: audioStreamUrl,
+        targetPath: tempAudio,
+        userAgent,
+        cookieHeader,
+        referer,
+        origin,
+      }),
     ]);
 
     // Lossless remux into Matroska supports all highest-quality YouTube codecs (AV1/VP9/H.264 + Opus/AAC)

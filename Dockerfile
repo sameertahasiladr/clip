@@ -1,11 +1,12 @@
 FROM node:22-bookworm-slim
 
-# Install ffmpeg, fonts for burned-in ASS captions, python3 + venv/pip, git, unzip, curl
-# Pre-install yt-dlp[default] (includes yt-dlp-ejs & curl_cffi), bgutil-ytdlp-pot-provider,
-# Deno (recommended JS runtime for yt-dlp-ejs), and the Node.js bgutil PO Token script provider.
+# Install ffmpeg, chromium (for headless Puppeteer fallback), fonts for burned-in ASS captions,
+# python3 + venv/pip, git, unzip, curl, nightly yt-dlp[default,curl-cffi], bgutil-ytdlp-pot-provider,
+# Deno (recommended JS runtime for yt-dlp-ejs), and the Node.js bgutil PO Token server.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       ffmpeg \
+      chromium \
       python3 \
       python3-pip \
       python3-venv \
@@ -26,6 +27,8 @@ RUN apt-get update && \
 
 ENV PATH="/usr/local/bin:${PATH}"
 ENV BGUTIL_POT_SERVER_HOME="/opt/bgutil-pot/server"
+ENV PUPPETEER_EXECUTABLE_PATH="/usr/bin/chromium"
+ENV PUPPETEER_SKIP_DOWNLOAD="true"
 
 WORKDIR /app
 

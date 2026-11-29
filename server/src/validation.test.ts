@@ -58,6 +58,12 @@ import {
   parseTimedTextXml,
 } from './services/youtubeFetch.js';
 import {
+  buildPuppeteerLaunchArgs,
+  normalizeCapturedGoogleVideoUrl,
+  parseNetscapeCookiesForPuppeteer,
+  selectBestCapturedMediaPair,
+} from './services/puppeteerExtractor.js';
+import {
   isLikelyNonEnglishTranscript,
   scoreViralHookWindow,
   selectBestMomentsLocally,
@@ -1221,4 +1227,55 @@ test('buildInnertubeClientQueue prioritizes googleapis authenticated clients and
   assert.equal(anon[0].endpoint, 'googleapis');
   assert.ok(!anon.some((c) => c.useAuthCookies));
 });
+
+test('puppeteerExtractor parses Netscape cookies, strips chunk params from captured googlevideo URLs, and selects highest HD stream pair', () => {
+  const rawNetscape = [
+    '# Netscape HTTP Cookie File',
+    '.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tsapisid_val',
+    '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\t__Secure-3PSID\tsecure_sid',
+    '.youtube.com\tTRUE\t/\tTRUE\t1000000000\tEXPIRED\tdrop_me',
+    'mail.google.com\tFALSE\t/\tTRUE\t1999999999\tGMAIL\tdrop_me',
+  ].join('\n');
+
+  const cookies = parseNetscapeCookiesForPuppeteer(rawNetscape);
+  assert.equal(cookies.length, 2);
+  assert.equal(cookies.find((c) => c.name === '__Secure-3PSID')?.httpOnly, true);
+  assert.ok(!cookies.some((c) => c.name === 'EXPIRED' || c.name === 'GMAIL'));
+
+  const videoTrack = normalizeCapturedGoogleVideoUrl(
+    'https://rr3---sn-abc.googlevideo.com/videoplayback?itag=313&mime=video%2Fwebm&clen=55000000&pot=testpot&range=0-1048575&rn=1&rbuf=0',
+    true
+  );
+  assert.ok(videoTrack);
+  assert.equal(videoTrack.kind, 'video');
+  assert.equal(videoTrack.height, 2160);
+  assert.equal(videoTrack.hasPoToken, true);
+  assert.ok(!videoTrack.url.includes('range='));
+  assert.ok(!videoTrack.url.includes('rbuf='));
+  assert.ok(videoTrack.url.includes('pot=testpot'));
+
+  const audioTrack = normalizeCapturedGoogleVideoUrl(
+    'https://rr3---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=3500000&pot=testpot&range=0-65535',
+    true
+  );
+  assert.ok(audioTrack);
+  assert.equal(audioTrack.kind, 'audio');
+
+  // Rejects untrusted non-googlevideo URLs (SSRF protection)
+  assert.equal(
+    normalizeCapturedGoogleVideoUrl('https://evil.example.com/videoplayback?itag=137&mime=video/mp4'),
+    null
+  );
+
+  const pair = selectBestCapturedMediaPair([audioTrack, videoTrack]);
+  assert.ok(pair);
+  assert.equal(pair.height, 2160);
+  assert.equal(pair.videoUrl, videoTrack.url);
+  assert.equal(pair.audioUrl, audioTrack.url);
+
+  const launchArgs = buildPuppeteerLaunchArgs();
+  assert.ok(launchArgs.includes('--no-sandbox'));
+  assert.ok(launchArgs.includes('--disable-blink-features=AutomationControlled'));
+});
+
 

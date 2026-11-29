@@ -22,6 +22,7 @@ import {
   resolveYtDlpCommand,
   tryFetchYouTubeCaptions,
 } from '../services/ytdlp.js';
+import { extractAndDownloadWithPuppeteer } from '../services/puppeteerExtractor.js';
 import type { CaptionCue, ClipResult, JobRecord, TranscriptSegment } from '../types.js';
 import { parseCanonicalYouTubeUrl } from '../validation.js';
 
@@ -432,6 +433,35 @@ export async function processClipJob(jobId: string, store: JobStore): Promise<vo
               reason: lastDirectDownloadError,
             });
           }
+        }
+      }
+
+      if (!downloadedVideoPath) {
+        logger.info('yt-dlp and direct streams failed; attempting Puppeteer Chromium extraction', {
+          jobId,
+          videoId,
+        });
+        const puppeteerResult = await extractAndDownloadWithPuppeteer({
+          videoId,
+          canonicalUrl,
+          jobDir,
+        });
+        if (puppeteerResult) {
+          downloadedVideoPath = puppeteerResult.filePath;
+          if (puppeteerResult.title && videoTitle === 'YouTube Video') {
+            videoTitle = puppeteerResult.title;
+          }
+          if (puppeteerResult.duration && puppeteerResult.duration > 0) {
+            videoDuration = puppeteerResult.duration;
+          }
+          if (transcript.length === 0 && puppeteerResult.transcript?.length) {
+            transcript = puppeteerResult.transcript;
+          }
+          logger.info('Downloaded YouTube video via Puppeteer Chromium fallback', {
+            jobId,
+            videoId,
+            strategy: puppeteerResult.strategy,
+          });
         }
       }
 
@@ -862,6 +892,20 @@ export async function regenerateSingleClip(params: {
             break;
           } catch {
             // Try next quality candidate
+          }
+        }
+      }
+
+      if (!sourcePath) {
+        const puppeteerResult = await extractAndDownloadWithPuppeteer({
+          videoId: parsedUrl.videoId,
+          canonicalUrl: parsedUrl.canonicalUrl,
+          jobDir: regenDir,
+        });
+        if (puppeteerResult) {
+          sourcePath = puppeteerResult.filePath;
+          if (puppeteerResult.duration && puppeteerResult.duration > 0) {
+            sourceDuration = puppeteerResult.duration;
           }
         }
       }
