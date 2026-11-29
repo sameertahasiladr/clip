@@ -438,13 +438,13 @@ export async function processClipJob(jobId: string, store: JobStore): Promise<vo
       if (!downloadedVideoPath) {
         const botBlocked =
           videoInfo.botCheckBlocked ||
-          /confirm you.?re not a bot|LOGIN_REQUIRED|Sign in|Failed to extract any player response|HTTP Error 429|Too Many Requests/i.test(
+          /confirm you.?re not a bot|LOGIN_REQUIRED|Sign in|Failed to extract any player response|HTTP Error 429|Too Many Requests|Unable to download API page: HTTP Error 403|Only images are available/i.test(
             ytDlpErrorReason
           );
 
         if (botBlocked) {
           throw new Error(
-            'YouTube blocked unauthenticated download from this cloud server IP (datacenter bot check / player response blocked). Add YTDLP_PROXY (residential proxy URL) and/or YTDLP_COOKIES_B64 (base64 YouTube cookies.txt) in your host Environment Variables and redeploy.'
+            'YouTube blocked this cloud server IP with HTTP 403 / bot verification (even with cookies). Click "Add YouTube Cookies" to add a residential proxy URL (or set YTDLP_PROXY in your host environment variables) and try again.'
           );
         }
 

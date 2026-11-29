@@ -189,6 +189,7 @@ export interface YouTubeCookiesStatus {
   hasAuthSession: boolean;
   updatedAt: string | null;
   hasProxy: boolean;
+  proxySource?: 'uploaded' | 'env' | 'none';
 }
 
 

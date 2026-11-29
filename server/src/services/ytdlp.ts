@@ -5,7 +5,11 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment } from '../types.js';
-import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
+import {
+  getEffectiveProxyUrl,
+  getRuntimeYouTubeCookiesRaw,
+  isValidPublicProxyUrl,
+} from './cookieStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -25,18 +29,13 @@ function assertPathInside(baseDir: string, targetPath: string): string {
 }
 
 export function isValidProxyUrl(raw: string): boolean {
-  if (!raw) return false;
-  try {
-    const parsed = new URL(raw);
-    return (
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'socks5:' ||
-      parsed.protocol === 'socks5h:'
-    );
-  } catch {
-    return false;
-  }
+  return isValidPublicProxyUrl(raw);
+}
+
+function redactProxyFromLog(message: string): string {
+  return message
+    .replace(/(--proxy\s+)(\S+)/g, '$1[REDACTED]')
+    .replace(/((?:https?|socks5h?):\/\/)([^@\s]+@)/gi, '$1[REDACTED]@');
 }
 
 /**
@@ -92,6 +91,7 @@ export interface YtDlpCommand {
   prefixArgs: string[];
   supportsJsRuntimes?: boolean;
   supportsRemoteComponents?: boolean;
+  supportsImpersonateChrome?: boolean;
 }
 
 const ALLOWED_COOKIE_BROWSERS = new Set([
@@ -114,7 +114,8 @@ let cachedYtDlpCmd: YtDlpCommand | null = null;
 /**
  * Resolves a working yt-dlp executable across Linux, macOS, and Windows
  * (supports yt-dlp in PATH as well as python/py/python3 -m yt_dlp) and probes
- * whether it supports --js-runtimes / --remote-components (EJS solver for YouTube 1080p/4K).
+ * whether it supports --js-runtimes / --remote-components (EJS solver for YouTube 1080p/4K)
+ * and --impersonate chrome (curl_cffi TLS fingerprinting).
  */
 export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
   if (cachedYtDlpCmd) return cachedYtDlpCmd;
@@ -133,6 +134,7 @@ export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
       });
       let supportsJsRuntimes = false;
       let supportsRemoteComponents = false;
+      let supportsImpersonateChrome = false;
       try {
         const { stdout: helpOut } = await execFileAsync(cmd.bin, [...cmd.prefixArgs, '--help'], {
           maxBuffer: 4 * 1024 * 1024,
@@ -140,6 +142,20 @@ export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
         });
         supportsJsRuntimes = helpOut.includes('--js-runtimes');
         supportsRemoteComponents = helpOut.includes('--remote-components');
+        if (helpOut.includes('--list-impersonate-targets')) {
+          try {
+            const { stdout: targetsOut } = await execFileAsync(
+              cmd.bin,
+              [...cmd.prefixArgs, '--list-impersonate-targets'],
+              { maxBuffer: 2 * 1024 * 1024, timeout: 15_000 }
+            );
+            supportsImpersonateChrome = /\bchrome\b/i.test(targetsOut) && !/unavailable/i.test(
+              targetsOut.split('\n').find((line) => /\bchrome\b/i.test(line)) ?? ''
+            );
+          } catch {
+            supportsImpersonateChrome = false;
+          }
+        }
       } catch {
         // Older yt-dlp without --js-runtimes/--remote-components
       }
@@ -147,12 +163,14 @@ export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
         ...cmd,
         supportsJsRuntimes,
         supportsRemoteComponents,
+        supportsImpersonateChrome,
       };
       logger.info('Resolved yt-dlp executable', {
         bin: cmd.bin,
         version: versionOut.trim(),
         supportsJsRuntimes,
         supportsRemoteComponents,
+        supportsImpersonateChrome,
       });
       return cachedYtDlpCmd;
     } catch {
@@ -215,10 +233,11 @@ async function resolveBgutilServerHome(): Promise<string | null> {
 
 async function buildYtDlpBaseArgs(
   jobDir?: string,
-  options?: { forceIpv4?: boolean }
+  options?: { forceIpv4?: boolean; omitCookies?: boolean; impersonateChrome?: boolean }
 ): Promise<string[]> {
   const cmd = await resolveYtDlpCommand();
   const forceIpv4 = options?.forceIpv4 ?? true;
+  const omitCookies = options?.omitCookies ?? false;
   const args = [
     ...(forceIpv4 ? ['--force-ipv4'] : []),
     '--no-playlist',
@@ -229,6 +248,10 @@ async function buildYtDlpBaseArgs(
     '--extractor-retries',
     '2',
   ];
+
+  if (options?.impersonateChrome && cmd?.supportsImpersonateChrome) {
+    args.push('--impersonate', 'chrome');
+  }
 
   // Enable Deno (preferred by yt-dlp-ejs) and Node.js JS challenge solvers automatically so
   // YouTube serves full 1080p/1440p/4K formats instead of dropping streams or returning 403.
@@ -252,22 +275,27 @@ async function buildYtDlpBaseArgs(
     args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
   }
 
-  const cookiesFile = await resolveCookiesFile(jobDir);
-  if (cookiesFile) {
-    args.push('--cookies', cookiesFile);
-  } else {
-    const browser = process.env.YTDLP_COOKIES_FROM_BROWSER?.trim().toLowerCase();
-    if (browser && isValidCookiesBrowser(browser)) {
-      args.push('--cookies-from-browser', browser);
+  if (!omitCookies) {
+    const cookiesFile = await resolveCookiesFile(jobDir);
+    if (cookiesFile) {
+      args.push('--cookies', cookiesFile);
+    } else {
+      const browser = process.env.YTDLP_COOKIES_FROM_BROWSER?.trim().toLowerCase();
+      if (browser && isValidCookiesBrowser(browser)) {
+        args.push('--cookies-from-browser', browser);
+      }
     }
   }
 
-  const proxyUrl = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
+  const proxyUrl = getEffectiveProxyUrl();
   if (proxyUrl) {
-    if (isValidProxyUrl(proxyUrl)) {
-      args.push('--proxy', proxyUrl);
-    } else {
-      logger.warn('YTDLP_PROXY is set but invalid; expected http://, https://, socks5://, or socks5h:// URL');
+    args.push('--proxy', proxyUrl);
+  } else {
+    const rawEnvProxy = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
+    if (rawEnvProxy && !isValidProxyUrl(rawEnvProxy)) {
+      logger.warn(
+        'YTDLP_PROXY is set but invalid; expected public http://, https://, socks5://, or socks5h:// URL'
+      );
     }
   }
 
@@ -327,44 +355,51 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
   format: string;
   sort: string;
   forceIpv4?: boolean;
+  skipCookies?: boolean;
+  impersonateChrome?: boolean;
   isLowResFallback?: boolean;
 }> = [
   {
-    // 1. yt-dlp native default + Node.js EJS solver, strictly preferring 4K (2160p) -> 1440p -> 1080p -> 720p
+    // 1. yt-dlp native default + Deno/Node EJS + Chrome TLS impersonation (when curl_cffi installed)
     name: 'default-hd',
     extraArgs: [],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
   },
   {
-    // 2. Pure Android VR client — serves true 4K 2160p VP9/AV1 adaptive streams without web PO-token 403s
+    // 2. Pure Android VR client — serves true 4K 2160p VP9/AV1 adaptive streams without cookies
     name: 'android_vr-4k',
     extraArgs: ['--extractor-args', 'youtube:player_client=android_vr'],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
+    skipCookies: true,
   },
   {
-    // 3. Smart TV client — serves true 4K 2160p/1440p/1080p adaptive streams
+    // 3. Smart TV client — serves true 4K 2160p/1440p/1080p adaptive streams (supports cookies)
     name: 'tv-4k',
     extraArgs: ['--extractor-args', 'youtube:player_client=tv'],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
   },
   {
-    // 4. Safari HLS + adaptive fallback (bypasses HTTPS adaptive GVS PO-token 403s without clearing EJS cache)
+    // 4. Safari HLS + adaptive fallback (bypasses HTTPS adaptive GVS PO-token 403s)
     name: 'web_safari-hls-hd',
     extraArgs: ['--extractor-args', 'youtube:player_client=web_safari'],
     format:
       'bestvideo[height>=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720]+bestaudio/best[height>=720]',
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
   },
   {
-    // 5. iOS HLS streams (1080p/4K HLS fallback)
+    // 5. iOS HLS streams (1080p/4K HLS fallback — runs without cookies so yt-dlp does not skip it)
     name: 'ios-hls-hd',
     extraArgs: ['--extractor-args', 'youtube:player_client=ios'],
     format:
       'bestvideo[height>=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720][protocol^=m3u8]+bestaudio[protocol^=m3u8]/best[height>=720][protocol^=m3u8]/bestvideo[height>=720]+bestaudio',
     sort: YTDLP_QUALITY_SORT,
+    skipCookies: true,
   },
   {
     // 6. Mobile web client (frequently avoids desktop 403s while keeping 1080p/4K)
@@ -372,6 +407,7 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
     extraArgs: ['--extractor-args', 'youtube:player_client=mweb'],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
   },
   {
     // 7. Dual-stack (IPv6-enabled) default fallback when IPv4 CGNAT is rate-limited with HTTP 403
@@ -380,6 +416,7 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
     forceIpv4: false,
+    impersonateChrome: true,
   },
   {
     // 8. Final fallback only when no HD/4K source exists via yt-dlp or direct stream
@@ -387,14 +424,25 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
     extraArgs: [],
     format: YTDLP_BEST_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
     isLowResFallback: true,
   },
   {
-    // 9. Multi-client resilient fallback (tv/web_safari/mweb) when default web SABR skips formats
+    // 9. Multi-client resilient fallback (tv/web_safari/mweb/tv_simply) when default web SABR skips formats
     name: 'multi-client-any-fallback',
     extraArgs: ['--extractor-args', 'youtube:player_client=tv,web_safari,mweb'],
     format: 'bv*+ba/b',
     sort: YTDLP_QUALITY_SORT,
+    impersonateChrome: true,
+    isLowResFallback: true,
+  },
+  {
+    // 10. Unauthenticated android_vr/ios any-resolution fallback in case cookies triggered API 403
+    name: 'no-cookie-android_vr-fallback',
+    extraArgs: ['--extractor-args', 'youtube:player_client=android_vr,ios'],
+    format: 'bv*+ba/b',
+    sort: YTDLP_QUALITY_SORT,
+    skipCookies: true,
     isLowResFallback: true,
   },
 ];
@@ -438,7 +486,7 @@ async function locateDownloadedSourceFile(jobDir: string): Promise<string | null
 /**
  * Downloads the highest available YouTube video & audio quality (including 4K/1440p/1080p60)
  * losslessly remuxed into the confined job directory, automatically retrying 4K adaptive, HLS,
- * dual-stack, and alternative player client strategies if YouTube returns HTTP 403.
+ * dual-stack, Chrome TLS impersonation, and alternative player client strategies.
  */
 export async function downloadVideo(
   canonicalUrl: string,
@@ -447,8 +495,18 @@ export async function downloadVideo(
 ): Promise<string> {
   const allowLowResFallback = options?.allowLowResFallback ?? true;
   const outputTemplate = assertPathInside(jobDir, path.join(jobDir, 'source.%(ext)s'));
-  const ipv4BaseArgs = await buildYtDlpBaseArgs(jobDir, { forceIpv4: true });
-  const dualStackBaseArgs = await buildYtDlpBaseArgs(jobDir, { forceIpv4: false });
+  const ipv4BaseArgs = await buildYtDlpBaseArgs(jobDir, {
+    forceIpv4: true,
+    impersonateChrome: true,
+  });
+  const dualStackBaseArgs = await buildYtDlpBaseArgs(jobDir, {
+    forceIpv4: false,
+    impersonateChrome: true,
+  });
+  const noCookieIpv4BaseArgs = await buildYtDlpBaseArgs(jobDir, {
+    forceIpv4: true,
+    omitCookies: true,
+  });
   const hasCookies =
     ipv4BaseArgs.includes('--cookies') || ipv4BaseArgs.includes('--cookies-from-browser');
   const hasProxy = ipv4BaseArgs.includes('--proxy');
@@ -459,16 +517,12 @@ export async function downloadVideo(
     allowLowResFallback,
   });
 
-  // When authenticated cookies are present, try cookie-compatible clients first so yt-dlp
-  // doesn't waste time on clients (like android_vr/ios) that skip cookies.
+  // When authenticated cookies are present, try cookie-compatible clients first, then
+  // fall back to cookie-free clients (android_vr/ios) without passing --cookies.
   const orderedStrategies = hasCookies
     ? [
-        ...YTDLP_DOWNLOAD_STRATEGIES.filter(
-          (s) => s.name !== 'android_vr-4k' && s.name !== 'ios-hls-hd'
-        ),
-        ...YTDLP_DOWNLOAD_STRATEGIES.filter(
-          (s) => s.name === 'android_vr-4k' || s.name === 'ios-hls-hd'
-        ),
+        ...YTDLP_DOWNLOAD_STRATEGIES.filter((s) => !s.skipCookies),
+        ...YTDLP_DOWNLOAD_STRATEGIES.filter((s) => s.skipCookies),
       ]
     : YTDLP_DOWNLOAD_STRATEGIES;
 
@@ -479,7 +533,11 @@ export async function downloadVideo(
       continue;
     }
     await cleanupPartialSourceFiles(jobDir);
-    const baseArgs = strategy.forceIpv4 === false ? dualStackBaseArgs : ipv4BaseArgs;
+    const baseArgs = strategy.skipCookies
+      ? noCookieIpv4BaseArgs
+      : strategy.forceIpv4 === false
+        ? dualStackBaseArgs
+        : ipv4BaseArgs;
     try {
       await execYtDlp(
         [
@@ -508,10 +566,11 @@ export async function downloadVideo(
         return downloaded;
       }
     } catch (err) {
-      lastError = err;
+      const safeReason = redactProxyFromLog(err instanceof Error ? err.message : 'unknown');
+      lastError = new Error(safeReason);
       logger.warn('yt-dlp strategy failed; trying next strategy', {
         strategy: strategy.name,
-        reason: err instanceof Error ? err.message : 'unknown',
+        reason: safeReason,
       });
     }
   }

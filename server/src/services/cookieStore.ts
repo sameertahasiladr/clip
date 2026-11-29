@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import { config } from '../config.js';
-import { isValidProxyUrl } from './ytdlp.js';
 
 export const MAX_COOKIES_TEXT_BYTES = 512 * 1024; // 512 KB
 
@@ -40,6 +40,75 @@ export interface YouTubeCookiesStatus {
   hasAuthSession: boolean;
   updatedAt: string | null;
   hasProxy: boolean;
+  proxySource: 'uploaded' | 'env' | 'none';
+}
+
+function isPrivateOrRestrictedHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  const ipVersion = net.isIP(host);
+  if (ipVersion === 4) {
+    const octets = host.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+
+  if (ipVersion === 6) {
+    const normalized = host.toLowerCase();
+    if (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fe80:') ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('::ffff:127.') ||
+      normalized.startsWith('::ffff:10.') ||
+      normalized.startsWith('::ffff:169.254.') ||
+      normalized.startsWith('::ffff:192.168.')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Validates an outbound proxy URL strictly (http, https, socks5, socks5h) and blocks
+ * loopback, private LAN, and cloud metadata addresses.
+ */
+export function isValidPublicProxyUrl(raw: string): boolean {
+  if (!raw || raw.length > 512) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    const allowedProtocol =
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'socks5:' ||
+      parsed.protocol === 'socks5h:';
+    if (!allowedProtocol) return false;
+    if (!parsed.hostname || isPrivateOrRestrictedHost(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isAllowedYouTubeDomain(rawDomain: string): boolean {
@@ -155,6 +224,7 @@ interface StoredRuntimeCookies {
 }
 
 let runtimeCookies: StoredRuntimeCookies | null = null;
+let runtimeProxyUrl: string | null = null;
 
 export function setRuntimeYouTubeCookies(rawInput: string): SanitizedCookiesResult | SanitizedCookiesError {
   const result = sanitizeYouTubeCookiesText(rawInput);
@@ -180,9 +250,45 @@ export function getRuntimeYouTubeCookiesRaw(): string | null {
   return runtimeCookies?.rawText ?? null;
 }
 
+export function setRuntimeProxyUrl(rawProxy: string): { valid: true } | { valid: false; error: string } {
+  const trimmed = typeof rawProxy === 'string' ? rawProxy.trim() : '';
+  if (!trimmed) {
+    return { valid: false, error: 'Enter a residential proxy URL (for example http://user:pass@host:port).' };
+  }
+  if (!isValidPublicProxyUrl(trimmed)) {
+    return {
+      valid: false,
+      error:
+        'Invalid proxy URL. Use a public http://, https://, socks5://, or socks5h:// proxy address (private/local hosts are not allowed).',
+    };
+  }
+  runtimeProxyUrl = trimmed;
+  return { valid: true };
+}
+
+export function clearRuntimeProxyUrl(): void {
+  runtimeProxyUrl = null;
+}
+
+export function getEffectiveProxyUrl(): string | null {
+  if (runtimeProxyUrl && isValidPublicProxyUrl(runtimeProxyUrl)) {
+    return runtimeProxyUrl;
+  }
+  const envProxy = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
+  if (envProxy && isValidPublicProxyUrl(envProxy)) {
+    return envProxy;
+  }
+  return null;
+}
+
 export async function getYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
-  const proxyRaw = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
-  const hasProxy = Boolean(proxyRaw && isValidProxyUrl(proxyRaw));
+  const envProxy = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
+  const proxySource: 'uploaded' | 'env' | 'none' = runtimeProxyUrl
+    ? 'uploaded'
+    : envProxy && isValidPublicProxyUrl(envProxy)
+      ? 'env'
+      : 'none';
+  const hasProxy = proxySource !== 'none';
 
   if (runtimeCookies) {
     return {
@@ -192,6 +298,7 @@ export async function getYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
       hasAuthSession: runtimeCookies.hasAuthSession,
       updatedAt: runtimeCookies.updatedAt,
       hasProxy,
+      proxySource,
     };
   }
 
@@ -208,6 +315,7 @@ export async function getYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
           hasAuthSession: parsed.hasAuthSession,
           updatedAt: null,
           hasProxy,
+          proxySource,
         };
       }
     } catch {
@@ -226,6 +334,7 @@ export async function getYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
         hasAuthSession: parsed.hasAuthSession,
         updatedAt: null,
         hasProxy,
+        proxySource,
       };
     }
   }
@@ -237,5 +346,6 @@ export async function getYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
     hasAuthSession: false,
     updatedAt: null,
     hasProxy,
+    proxySource,
   };
 }

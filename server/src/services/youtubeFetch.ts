@@ -10,8 +10,7 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment, YouTubeLicenseType } from '../types.js';
-import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
-import { isValidProxyUrl } from './ytdlp.js';
+import { getEffectiveProxyUrl, getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -961,8 +960,7 @@ interface ClientSpec {
 }
 
 function getConfiguredProxy(): string | null {
-  const raw = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
-  return raw && isValidProxyUrl(raw) ? raw : null;
+  return getEffectiveProxyUrl();
 }
 
 async function fetchTextWithOptionalProxy(
