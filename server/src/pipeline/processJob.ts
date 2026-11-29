@@ -346,6 +346,11 @@ export async function processClipJob(jobId: string, store: JobStore): Promise<vo
             reason: ytDlpErrorReason,
           });
         }
+      } else {
+        logger.warn('yt-dlp executable unavailable; relying on direct YouTube stream fallback', {
+          jobId,
+          videoId,
+        });
       }
 
       if (downloadedVideoPath) {

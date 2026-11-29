@@ -1039,7 +1039,7 @@ async function postJsonRequest(params: {
       headers: requestHeaders,
       body: params.body,
       family: 4,
-      timeoutMs: 10_000,
+      timeoutMs: 5_000,
     });
   } catch {
     res = await openHttpsStreamWithRedirects({
@@ -1047,7 +1047,7 @@ async function postJsonRequest(params: {
       method: 'POST',
       headers: requestHeaders,
       body: params.body,
-      timeoutMs: 10_000,
+      timeoutMs: 4_000,
     });
   }
 
@@ -1441,8 +1441,16 @@ export async function fetchYouTubeVideoInfo(
 
   let verifiedBestCandidate: StreamCandidate | null = null;
   const verifiedCandidates: StreamCandidate[] = [];
+  const innertubeDeadline = Date.now() + 18_000;
 
   for (const spec of clientQueue) {
+    if (Date.now() > innertubeDeadline) {
+      logger.info('Innertube direct stream probe reached 18s budget; handing off to yt-dlp', {
+        videoId,
+        verifiedCount: verifiedCandidates.length,
+      });
+      break;
+    }
     try {
       const useGoogleApis = spec.endpoint === 'googleapis' || !apiKey;
       const playerUrl = useGoogleApis

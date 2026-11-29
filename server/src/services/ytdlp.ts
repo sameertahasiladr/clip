@@ -109,7 +109,7 @@ export function isValidCookiesBrowser(raw: string): boolean {
   return ALLOWED_COOKIE_BROWSERS.has(raw.trim().toLowerCase());
 }
 
-let cachedYtDlpCmd: YtDlpCommand | null | undefined;
+let cachedYtDlpCmd: YtDlpCommand | null = null;
 
 /**
  * Resolves a working yt-dlp executable across Linux, macOS, and Windows
@@ -117,7 +117,7 @@ let cachedYtDlpCmd: YtDlpCommand | null | undefined;
  * whether it supports --js-runtimes / --remote-components (EJS solver for YouTube 1080p/4K).
  */
 export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
-  if (cachedYtDlpCmd !== undefined) return cachedYtDlpCmd;
+  if (cachedYtDlpCmd) return cachedYtDlpCmd;
 
   const candidates: YtDlpCommand[] = [
     { bin: 'yt-dlp', prefixArgs: [] },
@@ -128,13 +128,15 @@ export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
 
   for (const cmd of candidates) {
     try {
-      await execFileAsync(cmd.bin, [...cmd.prefixArgs, '--version'], { timeout: 4000 });
+      const { stdout: versionOut } = await execFileAsync(cmd.bin, [...cmd.prefixArgs, '--version'], {
+        timeout: 25_000,
+      });
       let supportsJsRuntimes = false;
       let supportsRemoteComponents = false;
       try {
         const { stdout: helpOut } = await execFileAsync(cmd.bin, [...cmd.prefixArgs, '--help'], {
           maxBuffer: 4 * 1024 * 1024,
-          timeout: 5000,
+          timeout: 25_000,
         });
         supportsJsRuntimes = helpOut.includes('--js-runtimes');
         supportsRemoteComponents = helpOut.includes('--remote-components');
@@ -146,13 +148,19 @@ export async function resolveYtDlpCommand(): Promise<YtDlpCommand | null> {
         supportsJsRuntimes,
         supportsRemoteComponents,
       };
+      logger.info('Resolved yt-dlp executable', {
+        bin: cmd.bin,
+        version: versionOut.trim(),
+        supportsJsRuntimes,
+        supportsRemoteComponents,
+      });
       return cachedYtDlpCmd;
     } catch {
       // Try next executable candidate
     }
   }
 
-  cachedYtDlpCmd = null;
+  logger.warn('Could not resolve a working yt-dlp executable on this host');
   return null;
 }
 
@@ -385,9 +393,32 @@ export async function downloadVideo(
   const outputTemplate = assertPathInside(jobDir, path.join(jobDir, 'source.%(ext)s'));
   const ipv4BaseArgs = await buildYtDlpBaseArgs(jobDir, { forceIpv4: true });
   const dualStackBaseArgs = await buildYtDlpBaseArgs(jobDir, { forceIpv4: false });
+  const hasCookies =
+    ipv4BaseArgs.includes('--cookies') || ipv4BaseArgs.includes('--cookies-from-browser');
+  const hasProxy = ipv4BaseArgs.includes('--proxy');
+
+  logger.info('Starting yt-dlp download', {
+    hasCookies,
+    hasProxy,
+    allowLowResFallback,
+  });
+
+  // When authenticated cookies are present, try cookie-compatible clients first so yt-dlp
+  // doesn't waste time on clients (like android_vr/ios) that skip cookies.
+  const orderedStrategies = hasCookies
+    ? [
+        ...YTDLP_DOWNLOAD_STRATEGIES.filter(
+          (s) => s.name !== 'android_vr-4k' && s.name !== 'ios-hls-hd'
+        ),
+        ...YTDLP_DOWNLOAD_STRATEGIES.filter(
+          (s) => s.name === 'android_vr-4k' || s.name === 'ios-hls-hd'
+        ),
+      ]
+    : YTDLP_DOWNLOAD_STRATEGIES;
+
   let lastError: unknown = null;
 
-  for (const strategy of YTDLP_DOWNLOAD_STRATEGIES) {
+  for (const strategy of orderedStrategies) {
     if (strategy.isLowResFallback && !allowLowResFallback) {
       continue;
     }
