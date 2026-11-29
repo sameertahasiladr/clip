@@ -16,7 +16,7 @@ RUN apt-get update && \
       fonts-dejavu-core \
       fonts-liberation && \
     python3 -m venv /opt/ytdlp-venv && \
-    /opt/ytdlp-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" bgutil-ytdlp-pot-provider && \
+    /opt/ytdlp-venv/bin/pip install --no-cache-dir --upgrade --pre "yt-dlp[default,curl-cffi]" bgutil-ytdlp-pot-provider && \
     ln -sf /opt/ytdlp-venv/bin/yt-dlp /usr/local/bin/yt-dlp && \
     (curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh || true) && \
     (git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-pot && \

@@ -975,51 +975,202 @@ async function fetchTextWithTimeout(
   }
 }
 
+export function buildInnertubeClientQueue(hasAuthCookies: boolean): ClientSpec[] {
+  const clientQueue: ClientSpec[] = [];
+
+  if (hasAuthCookies) {
+    // Try youtubei.googleapis.com FIRST with authenticated cookies so www.youtube.com
+    // timeouts or edge blocks never starve authenticated API extraction.
+    clientQueue.push(
+      {
+        name: 'TVHTML5_AUTH_GOOGLEAPIS',
+        ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+        clientNameId: '7',
+        clientVersion: '7.20250312.16.00',
+        endpoint: 'googleapis',
+        useAuthCookies: true,
+        client: {
+          clientName: 'TVHTML5',
+          clientVersion: '7.20250312.16.00',
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      {
+        name: 'MWEB_AUTH_GOOGLEAPIS',
+        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        clientNameId: '2',
+        clientVersion: '2.20250312.01.00',
+        endpoint: 'googleapis',
+        useAuthCookies: true,
+        client: {
+          clientName: 'MWEB',
+          clientVersion: '2.20250312.01.00',
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      {
+        name: 'ANDROID_AUTH_GOOGLEAPIS',
+        ua: ANDROID_INNERTUBE_UA,
+        clientNameId: '3',
+        clientVersion: '20.10.38',
+        endpoint: 'googleapis',
+        useAuthCookies: true,
+        client: {
+          clientName: 'ANDROID',
+          clientVersion: '20.10.38',
+          androidSdkVersion: 34,
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      {
+        name: 'TVHTML5_AUTH',
+        ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+        clientNameId: '7',
+        clientVersion: '7.20250312.16.00',
+        endpoint: 'youtube',
+        useAuthCookies: true,
+        client: {
+          clientName: 'TVHTML5',
+          clientVersion: '7.20250312.16.00',
+          hl: 'en',
+          gl: 'US',
+        },
+      }
+    );
+  }
+
+  // Cookie-free API-direct clients via youtubei.googleapis.com: ANDROID_VR (direct 4K/1080p adaptive),
+  // IOS (1080p/4K HLS manifest), ANDROID, and KIDS fallbacks.
+  clientQueue.push(
+    {
+      name: 'ANDROID_VR',
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      clientNameId: '28',
+      clientVersion: '1.71.26',
+      endpoint: 'googleapis',
+      skipVisitorData: true,
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.71.26',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        osName: 'Android',
+        osVersion: '12L',
+        androidSdkVersion: 32,
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'IOS',
+      ua: 'com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      clientNameId: '5',
+      clientVersion: '21.02.3',
+      endpoint: 'googleapis',
+      skipVisitorData: true,
+      client: {
+        clientName: 'IOS',
+        clientVersion: '21.02.3',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        osName: 'iPhone',
+        osVersion: '18.3.2.22D82',
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'ANDROID',
+      ua: ANDROID_INNERTUBE_UA,
+      clientNameId: '3',
+      clientVersion: '20.10.38',
+      endpoint: 'googleapis',
+      skipVisitorData: true,
+      client: {
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        androidSdkVersion: 34,
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'ANDROID_KIDS',
+      ua: 'com.google.android.apps.youtube.kids/9.45.2 (Linux; U; Android 14) gzip',
+      clientNameId: '31',
+      clientVersion: '9.45.2',
+      endpoint: 'googleapis',
+      skipVisitorData: true,
+      client: {
+        clientName: 'ANDROID_KIDS',
+        clientVersion: '9.45.2',
+        androidSdkVersion: 34,
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'IOS_KIDS',
+      ua: 'com.google.ios.youtubekids/9.45 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)',
+      clientNameId: '32',
+      clientVersion: '9.45',
+      endpoint: 'googleapis',
+      skipVisitorData: true,
+      client: {
+        clientName: 'IOS_KIDS',
+        clientVersion: '9.45',
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      name: 'TVHTML5',
+      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+      clientNameId: '7',
+      clientVersion: '7.20250312.16.00',
+      endpoint: 'youtube',
+      client: {
+        clientName: 'TVHTML5',
+        clientVersion: '7.20250312.16.00',
+        hl: 'en',
+        gl: 'US',
+      },
+    }
+  );
+
+  return clientQueue;
+}
+
 async function postJsonRequest(params: {
   url: string;
   headers: Record<string, string>;
   body: string;
-}): Promise<Record<string, unknown> | null> {
-  // Prefer IPv4 first so signed googlevideo.com URLs bind to IPv4 consistently across Node & FFmpeg
-  const requestHeaders: Record<string, string> = {
-    ...params.headers,
-    'Content-Length': String(Buffer.byteLength(params.body)),
+}): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  const res = await fetch(params.url, {
+    method: 'POST',
+    headers: params.headers,
+    body: params.body,
+    signal: AbortSignal.timeout(5_000),
+  });
+
+  if (!res.ok) {
+    return { status: res.status, data: null };
+  }
+
+  const raw = await res.text();
+  return {
+    status: res.status,
+    data: JSON.parse(raw) as Record<string, unknown>,
   };
-
-  let res: http.IncomingMessage;
-  try {
-    res = await openHttpsStreamWithRedirects({
-      url: params.url,
-      method: 'POST',
-      headers: requestHeaders,
-      body: params.body,
-      family: 4,
-      timeoutMs: 5_000,
-    });
-  } catch {
-    res = await openHttpsStreamWithRedirects({
-      url: params.url,
-      method: 'POST',
-      headers: requestHeaders,
-      body: params.body,
-      timeoutMs: 4_000,
-    });
-  }
-
-  const status = res.statusCode ?? 0;
-  if (status < 200 || status >= 300) {
-    res.resume();
-    return null;
-  }
-
-  const raw = await readIncomingMessageText(res, 10 * 1024 * 1024);
-  return JSON.parse(raw) as Record<string, unknown>;
 }
 
 /**
  * Fetches real YouTube video metadata, caption transcript, and direct MP4/adaptive streams.
  * Supports authenticated YouTube cookies (uploaded in-app, YTDLP_COOKIES_PATH, or YTDLP_COOKIES_B64)
- * and multiple Innertube clients including ANDROID_KIDS/IOS_KIDS.
+ * and multiple Innertube clients including ANDROID_VR, IOS, TVHTML5, and ANDROID_KIDS/IOS_KIDS.
  */
 export async function fetchYouTubeVideoInfo(
   videoId: string,
@@ -1180,176 +1331,15 @@ export async function fetchYouTubeVideoInfo(
 
   const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
   const visitorData = html.match(/"VISITOR_DATA":"([^"]+)"/)?.[1];
-
-  const clientQueue: ClientSpec[] = [];
-  if (authCookies) {
-    clientQueue.push(
-      {
-        name: 'TVHTML5_AUTH',
-        ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-        clientNameId: '7',
-        clientVersion: '7.20250312.16.00',
-        useAuthCookies: true,
-        client: {
-          clientName: 'TVHTML5',
-          clientVersion: '7.20250312.16.00',
-          hl: 'en',
-          gl: 'US',
-        },
-      },
-      {
-        name: 'ANDROID_AUTH',
-        ua: ANDROID_INNERTUBE_UA,
-        clientNameId: '3',
-        clientVersion: '20.10.38',
-        useAuthCookies: true,
-        client: {
-          clientName: 'ANDROID',
-          clientVersion: '20.10.38',
-          androidSdkVersion: 34,
-          hl: 'en',
-          gl: 'US',
-        },
-      },
-      {
-        name: 'MWEB_AUTH',
-        ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
-        clientNameId: '2',
-        clientVersion: '2.20250312.01.00',
-        useAuthCookies: true,
-        client: {
-          clientName: 'MWEB',
-          clientVersion: '2.20250312.01.00',
-          hl: 'en',
-          gl: 'US',
-        },
-      }
-    );
-  }
-
-  // Prioritize ANDROID_VR (direct 4K/1080p adaptive without PO-token 403), IOS (1080p/4K HLS manifest
-  // without PO-token 403), and TVHTML5_SIMPLY_EMBEDDED_PLAYER (music-video friendly)
-  clientQueue.push(
-    {
-      name: 'ANDROID_VR',
-      ua: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      clientNameId: '28',
-      clientVersion: '1.71.26',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'ANDROID_VR',
-        clientVersion: '1.71.26',
-        deviceMake: 'Oculus',
-        deviceModel: 'Quest 3',
-        osName: 'Android',
-        osVersion: '12L',
-        androidSdkVersion: 32,
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    {
-      name: 'IOS',
-      ua: 'com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      clientNameId: '5',
-      clientVersion: '21.02.3',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'IOS',
-        clientVersion: '21.02.3',
-        deviceMake: 'Apple',
-        deviceModel: 'iPhone16,2',
-        osName: 'iPhone',
-        osVersion: '18.3.2.22D82',
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    {
-      name: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-      clientNameId: '85',
-      clientVersion: '2.0',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-        clientVersion: '2.0',
-        hl: 'en',
-        gl: 'US',
-      },
-      thirdParty: {
-        embedUrl: 'https://www.youtube.com/',
-      },
-    },
-    {
-      name: 'ANDROID',
-      ua: ANDROID_INNERTUBE_UA,
-      clientNameId: '3',
-      clientVersion: '20.10.38',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'ANDROID',
-        clientVersion: '20.10.38',
-        androidSdkVersion: 34,
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    {
-      name: 'ANDROID_KIDS',
-      ua: 'com.google.android.apps.youtube.kids/9.45.2 (Linux; U; Android 14) gzip',
-      clientNameId: '31',
-      clientVersion: '9.45.2',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'ANDROID_KIDS',
-        clientVersion: '9.45.2',
-        androidSdkVersion: 34,
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    {
-      name: 'IOS_KIDS',
-      ua: 'com.google.ios.youtubekids/9.45 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)',
-      clientNameId: '32',
-      clientVersion: '9.45',
-      endpoint: 'googleapis',
-      skipVisitorData: true,
-      client: {
-        clientName: 'IOS_KIDS',
-        clientVersion: '9.45',
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    {
-      name: 'TVHTML5',
-      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-      clientNameId: '7',
-      clientVersion: '7.20250312.16.00',
-      endpoint: 'youtube',
-      client: {
-        clientName: 'TVHTML5',
-        clientVersion: '7.20250312.16.00',
-        hl: 'en',
-        gl: 'US',
-      },
-    }
-  );
+  const clientQueue = buildInnertubeClientQueue(Boolean(authCookies));
 
   let verifiedBestCandidate: StreamCandidate | null = null;
   const verifiedCandidates: StreamCandidate[] = [];
-  const innertubeDeadline = Date.now() + 18_000;
+  const innertubeDeadline = Date.now() + 20_000;
 
   for (const spec of clientQueue) {
     if (Date.now() > innertubeDeadline) {
-      logger.info('Innertube direct stream probe reached 18s budget; handing off to yt-dlp', {
+      logger.info('Innertube direct stream probe reached 20s budget; handing off to yt-dlp', {
         videoId,
         verifiedCount: verifiedCandidates.length,
       });
@@ -1378,7 +1368,7 @@ export async function fetchYouTubeVideoInfo(
         }
       }
 
-      const data = (await postJsonRequest({
+      const response = await postJsonRequest({
         url: playerUrl,
         headers,
         body: JSON.stringify({
@@ -1393,9 +1383,19 @@ export async function fetchYouTubeVideoInfo(
           contentCheckOk: true,
           racyCheckOk: true,
         }),
-      })) as InnertubePlayerData | null;
+      });
 
-      if (!data) continue;
+      if (!response.data) {
+        logger.warn('Innertube client returned non-OK HTTP status', {
+          videoId,
+          client: spec.name,
+          status: response.status,
+          endpoint: useGoogleApis ? 'googleapis' : 'youtube',
+        });
+        continue;
+      }
+
+      const data = response.data as InnertubePlayerData;
 
       if (data.videoDetails?.title) title = data.videoDetails.title;
       if (data.videoDetails?.author) author = data.videoDetails.author;
@@ -1415,6 +1415,12 @@ export async function fetchYouTubeVideoInfo(
 
       if (data.playabilityStatus?.status === 'LOGIN_REQUIRED') {
         botCheckBlocked = true;
+        logger.warn('Innertube client playability non-OK', {
+          videoId,
+          client: spec.name,
+          playabilityStatus: data.playabilityStatus.status,
+          reason: data.playabilityStatus.reason?.slice(0, 160),
+        });
         continue;
       }
 
@@ -1460,6 +1466,13 @@ export async function fetchYouTubeVideoInfo(
           });
           break;
         }
+      } else {
+        logger.warn('Innertube client playability non-OK', {
+          videoId,
+          client: spec.name,
+          playabilityStatus: data.playabilityStatus?.status ?? 'UNKNOWN',
+          reason: data.playabilityStatus?.reason?.slice(0, 160),
+        });
       }
     } catch (err) {
       logger.warn('Innertube client attempt failed', {

@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { config } from '../config.js';
@@ -200,7 +201,11 @@ async function resolveDenoBinary(): Promise<string | null> {
   return cachedDenoBin;
 }
 
+const BGUTIL_HTTP_PORT = 4416;
+const BGUTIL_HTTP_BASE_URL = `http://127.0.0.1:${BGUTIL_HTTP_PORT}`;
+
 let cachedBgutilServerHome: string | null | undefined;
+let bgutilHttpInitPromise: Promise<string | null> | null = null;
 
 async function resolveBgutilServerHome(): Promise<string | null> {
   if (cachedBgutilServerHome !== undefined) return cachedBgutilServerHome;
@@ -209,12 +214,79 @@ async function resolveBgutilServerHome(): Promise<string | null> {
   try {
     await fs.access(path.join(candidate, 'build', 'generate_once.js'));
     cachedBgutilServerHome = candidate;
-    logger.info('Detected bgutil PO Token script provider', { serverHome: candidate });
+    logger.info('Detected bgutil PO Token provider', { serverHome: candidate });
     return cachedBgutilServerHome;
   } catch {
     cachedBgutilServerHome = null;
     return null;
   }
+}
+
+function isLocalPortOpen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    const done = (open: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(400);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+async function ensureBgutilHttpServer(): Promise<string | null> {
+  const configuredUrl = process.env.BGUTIL_POT_BASE_URL?.trim();
+  if (configuredUrl) return configuredUrl;
+
+  if (await isLocalPortOpen(BGUTIL_HTTP_PORT)) {
+    return BGUTIL_HTTP_BASE_URL;
+  }
+
+  if (bgutilHttpInitPromise) {
+    return bgutilHttpInitPromise;
+  }
+
+  bgutilHttpInitPromise = (async () => {
+    const serverHome = await resolveBgutilServerHome();
+    if (!serverHome) return null;
+
+    const mainJs = path.join(serverHome, 'build', 'main.js');
+    try {
+      await fs.access(mainJs);
+    } catch {
+      return null;
+    }
+
+    try {
+      const child = spawn(process.execPath, [mainJs, '--port', String(BGUTIL_HTTP_PORT)], {
+        cwd: serverHome,
+        stdio: 'ignore',
+        detached: true,
+      });
+      child.unref();
+
+      const deadline = Date.now() + 3_500;
+      while (Date.now() < deadline) {
+        if (await isLocalPortOpen(BGUTIL_HTTP_PORT)) {
+          logger.info('Started persistent bgutil PO Token HTTP server', {
+            baseUrl: BGUTIL_HTTP_BASE_URL,
+          });
+          return BGUTIL_HTTP_BASE_URL;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch {
+      // Fall back to bgutil script provider if HTTP server cannot start
+    }
+    return null;
+  })().finally(() => {
+    bgutilHttpInitPromise = null;
+  });
+
+  return bgutilHttpInitPromise;
 }
 
 async function buildYtDlpBaseArgs(
@@ -232,6 +304,7 @@ async function buildYtDlpBaseArgs(
   const useBgutilPot = options?.useBgutilPot ?? false;
   const args = [
     ...(forceIpv4 ? ['--force-ipv4'] : []),
+    '--no-cache-dir',
     '--no-playlist',
     '--retries',
     '2',
@@ -263,12 +336,17 @@ async function buildYtDlpBaseArgs(
     args.push('--remote-components', 'ejs:github');
   }
 
-  // Wire local bgutil-ytdlp-pot-provider script backend ONLY for web-based strategies
-  // so API-direct clients (android_vr/ios/tv/web_embedded) never block on Node cold-start timeouts.
+  // Wire persistent local bgutil PO Token HTTP server (or script fallback) ONLY for web-based
+  // strategies so API-direct clients never block on Node cold-start timeouts.
   if (useBgutilPot) {
-    const bgutilHome = await resolveBgutilServerHome();
-    if (bgutilHome) {
-      args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
+    const bgutilHttpUrl = await ensureBgutilHttpServer();
+    if (bgutilHttpUrl) {
+      args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${bgutilHttpUrl}`);
+    } else {
+      const bgutilHome = await resolveBgutilServerHome();
+      if (bgutilHome) {
+        args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
+      }
     }
   }
 
@@ -399,14 +477,36 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
     skipCookies: true,
   },
   {
-    // 7. Resilient low-res fallback via TV Simply + Mobile Web API-direct clients
+    // 7. Native Android API-direct client — cookie-free fallback skipping /watch HTML
+    name: 'android-hd',
+    extraArgs: ['--extractor-args', 'youtube:player_client=android;player_skip=webpage,configs'],
+    format: YTDLP_HD_QUALITY_FORMAT,
+    sort: YTDLP_QUALITY_SORT,
+    skipCookies: true,
+  },
+  {
+    // 8. Resilient low-res fallback via TV Simply (requires skipCookies so yt-dlp does not skip it)
     name: 'tv_simply-any-fallback',
     extraArgs: [
       '--extractor-args',
-      'youtube:player_client=tv_simply,mweb;player_skip=webpage,configs',
+      'youtube:player_client=tv_simply;player_skip=webpage,configs',
     ],
     format: 'bv*+ba/b',
     sort: YTDLP_QUALITY_SORT,
+    skipCookies: true,
+    isLowResFallback: true,
+  },
+  {
+    // 9. Dual-stack (IPv6/IPv4) API-direct fallback in case the host's IPv4 range is blocked
+    name: 'dualstack-fallback',
+    extraArgs: [
+      '--extractor-args',
+      'youtube:player_client=android_vr,ios,tv_simply;player_skip=webpage,configs',
+    ],
+    format: 'bv*+ba/b',
+    sort: YTDLP_QUALITY_SORT,
+    forceIpv4: false,
+    skipCookies: true,
     isLowResFallback: true,
   },
 ];

@@ -42,6 +42,7 @@ import {
 import { InMemoryJobStore } from './queue/jobStore.js';
 import { InMemoryClipQueue } from './queue/jobQueue.js';
 import {
+  buildInnertubeClientQueue,
   buildYouTubeCookieHeaders,
   detectSourceCopyrightSignals,
   ensureEnglishCaptionUrl,
@@ -1193,4 +1194,31 @@ test('YTDLP_DOWNLOAD_STRATEGIES isolate Chrome impersonation/bgutil-pot to web c
   const embedded = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'web_embedded-hd');
   assert.ok(embedded);
   assert.ok(embedded.extraArgs.some((arg) => arg.includes('player_client=web_embedded')));
+
+  const androidHd = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'android-hd');
+  assert.ok(androidHd);
+  assert.equal(androidHd.skipCookies, true);
+
+  const tvSimply = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'tv_simply-any-fallback');
+  assert.ok(tvSimply);
+  assert.equal(tvSimply.skipCookies, true);
+
+  const dualStack = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'dualstack-fallback');
+  assert.ok(dualStack);
+  assert.equal(dualStack.forceIpv4, false);
+  assert.equal(dualStack.skipCookies, true);
 });
+
+test('buildInnertubeClientQueue prioritizes googleapis authenticated clients and omits deprecated TVHTML5_SIMPLY_EMBEDDED_PLAYER', () => {
+  const authed = buildInnertubeClientQueue(true);
+  assert.equal(authed[0].name, 'TVHTML5_AUTH_GOOGLEAPIS');
+  assert.equal(authed[0].endpoint, 'googleapis');
+  assert.equal(authed[0].useAuthCookies, true);
+  assert.ok(!authed.some((c) => c.name === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER'));
+
+  const anon = buildInnertubeClientQueue(false);
+  assert.equal(anon[0].name, 'ANDROID_VR');
+  assert.equal(anon[0].endpoint, 'googleapis');
+  assert.ok(!anon.some((c) => c.useAuthCookies));
+});
+
