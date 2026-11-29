@@ -3,7 +3,6 @@ import {
   ApiError,
   checkYouTubeCopyright,
   clearYouTubeCookies,
-  clearYouTubeProxy,
   createJob,
   disconnectSocialAccount,
   fetchSocialAccounts,
@@ -11,7 +10,6 @@ import {
   getJobStatus,
   getSocialOAuthUrl,
   saveYouTubeCookies,
-  saveYouTubeProxy,
   selectMetaPage,
   uploadCustomAudioTrack,
 } from './api';
@@ -91,13 +89,11 @@ export default function App() {
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [youtubePrivacy, setYoutubePrivacy] = useState<YouTubePrivacyStatus>('public');
 
-  // Server-side YouTube cookies & proxy status (raw secrets never returned to browser)
+  // Server-side YouTube cookies status (raw cookies never returned to browser)
   const [cookiesStatus, setCookiesStatus] = useState<YouTubeCookiesStatus | null>(null);
   const [isCookiesModalOpen, setIsCookiesModalOpen] = useState(false);
   const [isSavingCookies, setIsSavingCookies] = useState(false);
   const [isClearingCookies, setIsClearingCookies] = useState(false);
-  const [isSavingProxy, setIsSavingProxy] = useState(false);
-  const [isClearingProxy, setIsClearingProxy] = useState(false);
   const [cookiesError, setCookiesError] = useState<string | null>(null);
   const [cookiesSuccess, setCookiesSuccess] = useState<string | null>(null);
 
@@ -268,48 +264,6 @@ export default function App() {
       );
     } finally {
       setIsClearingCookies(false);
-    }
-  };
-
-  const handleSaveYouTubeProxy = async (proxyUrl: string): Promise<boolean> => {
-    setCookiesError(null);
-    setCookiesSuccess(null);
-    setIsSavingProxy(true);
-    try {
-      const updated = await saveYouTubeProxy(proxyUrl);
-      setCookiesStatus(updated);
-      setCookiesSuccess(
-        'Saved residential proxy in server memory. You can now retry generating clips.'
-      );
-      return true;
-    } catch (err) {
-      setCookiesError(
-        err instanceof ApiError || err instanceof Error
-          ? err.message
-          : 'Could not save residential proxy.'
-      );
-      return false;
-    } finally {
-      setIsSavingProxy(false);
-    }
-  };
-
-  const handleClearYouTubeProxy = async () => {
-    setCookiesError(null);
-    setCookiesSuccess(null);
-    setIsClearingProxy(true);
-    try {
-      const updated = await clearYouTubeProxy();
-      setCookiesStatus(updated);
-      setCookiesSuccess('Removed saved residential proxy from server memory.');
-    } catch (err) {
-      setCookiesError(
-        err instanceof ApiError || err instanceof Error
-          ? err.message
-          : 'Could not remove saved proxy.'
-      );
-    } finally {
-      setIsClearingProxy(false);
     }
   };
 
@@ -640,15 +594,11 @@ export default function App() {
         status={cookiesStatus}
         isSaving={isSavingCookies}
         isClearing={isClearingCookies}
-        isSavingProxy={isSavingProxy}
-        isClearingProxy={isClearingProxy}
         error={cookiesError}
         successMessage={cookiesSuccess}
         onClose={() => setIsCookiesModalOpen(false)}
         onSave={handleSaveYouTubeCookies}
         onClear={handleClearYouTubeCookies}
-        onSaveProxy={handleSaveYouTubeProxy}
-        onClearProxy={handleClearYouTubeProxy}
       />
     </div>
   );

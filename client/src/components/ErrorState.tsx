@@ -14,7 +14,7 @@ export function ErrorState({
   onOpenCookiesModal,
 }: ErrorStateProps) {
   const isCloudBotBlock =
-    /confirm you.?re not a bot|YTDLP_COOKIES_B64|YTDLP_PROXY|datacenter|Could not download this YouTube video/i.test(
+    /confirm you.?re not a bot|YTDLP_COOKIES_B64|HTTP 403|datacenter|Could not download this YouTube video/i.test(
       message
     );
 

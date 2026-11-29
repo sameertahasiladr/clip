@@ -18,10 +18,8 @@ import type { ClipJobQueue } from './queue/jobQueue.js';
 import type { JobStore } from './queue/jobStore.js';
 import { createSocialRouter } from './routes/social.js';
 import {
-  clearRuntimeProxyUrl,
   clearRuntimeYouTubeCookies,
   getYouTubeCookiesStatus,
-  setRuntimeProxyUrl,
   setRuntimeYouTubeCookies,
 } from './services/cookieStore.js';
 import { socialAccountStore } from './services/socialStore.js';
@@ -103,7 +101,7 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
     }
   };
 
-  // Returns safe non-secret status of server-side YouTube cookies & proxy configuration
+  // Returns safe non-secret status of server-side YouTube cookies configuration
   router.get('/youtube-cookies', async (_req, res, next) => {
     try {
       const status = await getYouTubeCookiesStatus();
@@ -156,37 +154,6 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
       requireValidSession(req);
       clearRuntimeYouTubeCookies();
       logger.info('Cleared runtime YouTube cookies from server memory');
-      const status = await getYouTubeCookiesStatus();
-      res.json(status);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Saves a validated public residential proxy URL in server memory (never echoed or logged)
-  router.post('/youtube-proxy', async (req, res, next) => {
-    try {
-      requireValidSession(req);
-      const rawProxy = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl : '';
-      const result = setRuntimeProxyUrl(rawProxy);
-      if (!result.valid) {
-        throw new AppError(result.error, 400, 'INVALID_PROXY');
-      }
-
-      logger.info('Updated runtime YouTube proxy in server memory');
-      const status = await getYouTubeCookiesStatus();
-      res.json(status);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Clears runtime uploaded YouTube proxy URL from server memory
-  router.delete('/youtube-proxy', async (req, res, next) => {
-    try {
-      requireValidSession(req);
-      clearRuntimeProxyUrl();
-      logger.info('Cleared runtime YouTube proxy from server memory');
       const status = await getYouTubeCookiesStatus();
       res.json(status);
     } catch (err) {

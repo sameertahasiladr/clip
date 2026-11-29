@@ -15,7 +15,6 @@ export interface ServerConfig {
   cloudinaryApiSecret: string;
   ytdlpCookiesPath: string;
   ytdlpCookiesB64: string;
-  ytdlpProxy: string;
   googleClientId: string;
   googleClientSecret: string;
   metaAppId: string;
@@ -45,7 +44,6 @@ export const config: ServerConfig = {
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET?.trim() ?? '',
   ytdlpCookiesPath: process.env.YTDLP_COOKIES_PATH?.trim() ?? '',
   ytdlpCookiesB64: process.env.YTDLP_COOKIES_B64?.trim() ?? '',
-  ytdlpProxy: process.env.YTDLP_PROXY?.trim() ?? '',
   googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() ?? '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() ?? '',
   metaAppId: process.env.META_APP_ID?.trim() ?? '',

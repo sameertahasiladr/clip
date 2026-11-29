@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment, YouTubeLicenseType } from '../types.js';
-import { getEffectiveProxyUrl, getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
+import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -121,12 +121,11 @@ export async function inspectYouTubeCopyright(
     ...(authCookies?.cookieHeader ? { Cookie: authCookies.cookieHeader } : {}),
   };
 
-  const proxyUrl = getConfiguredProxy();
   const [oembedResult, htmlResult] = await Promise.allSettled([
     fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(8_000),
     }).then(async (r) => (r.ok ? ((await r.json()) as { title?: string; author_name?: string }) : null)),
-    fetchTextWithOptionalProxy(canonicalUrl, watchHeaders, proxyUrl, 12_000),
+    fetchTextWithTimeout(canonicalUrl, watchHeaders, 12_000),
   ]);
 
   const oembed = oembedResult.status === 'fulfilled' ? oembedResult.value : null;
@@ -918,20 +917,17 @@ async function fetchBestCaptionTrack(
     return aAuto - bAuto;
   });
 
-  const proxyUrl = getConfiguredProxy();
-
   for (const track of sorted.slice(0, 3)) {
     if (!track.baseUrl) continue;
     const englishUrl = ensureEnglishCaptionUrl(track.baseUrl, track.languageCode);
     if (!englishUrl) continue;
     try {
-      const xml = await fetchTextWithOptionalProxy(
+      const xml = await fetchTextWithTimeout(
         englishUrl,
         {
           'User-Agent': ANDROID_INNERTUBE_UA,
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),
         },
-        proxyUrl,
         10_000
       );
       if (!xml) continue;
@@ -959,34 +955,11 @@ interface ClientSpec {
   thirdParty?: Record<string, unknown>;
 }
 
-function getConfiguredProxy(): string | null {
-  return getEffectiveProxyUrl();
-}
-
-async function fetchTextWithOptionalProxy(
+async function fetchTextWithTimeout(
   url: string,
   headers: Record<string, string>,
-  proxyUrl: string | null,
   timeoutMs: number
 ): Promise<string> {
-  if (proxyUrl) {
-    try {
-      const maxTimeSec = String(Math.max(5, Math.ceil(timeoutMs / 1000)));
-      const args = ['-fsSL', '-4', '--max-time', maxTimeSec, '--proxy', proxyUrl];
-      for (const [key, value] of Object.entries(headers)) {
-        args.push('-H', `${key}: ${value}`);
-      }
-      args.push('--', url);
-      const { stdout } = await execFileAsync('curl', args, {
-        maxBuffer: 10 * 1024 * 1024,
-        timeout: timeoutMs + 3_000,
-      });
-      return stdout;
-    } catch {
-      return '';
-    }
-  }
-
   try {
     const res = await fetch(url, {
       headers,
@@ -1002,27 +975,7 @@ async function postJsonRequest(params: {
   url: string;
   headers: Record<string, string>;
   body: string;
-  proxyUrl: string | null;
 }): Promise<Record<string, unknown> | null> {
-  if (params.proxyUrl) {
-    const args = [
-      '-sS',
-      '-4',
-      '--max-time',
-      '15',
-      '--proxy',
-      params.proxyUrl,
-      '-X',
-      'POST',
-    ];
-    for (const [key, value] of Object.entries(params.headers)) {
-      args.push('-H', `${key}: ${value}`);
-    }
-    args.push('--data-raw', params.body, '--', params.url);
-    const { stdout } = await execFileAsync('curl', args, { maxBuffer: 10 * 1024 * 1024, timeout: 18_000 });
-    return JSON.parse(stdout) as Record<string, unknown>;
-  }
-
   // Prefer IPv4 first so signed googlevideo.com URLs bind to IPv4 consistently across Node & FFmpeg
   const requestHeaders: Record<string, string> = {
     ...params.headers,
@@ -1061,8 +1014,8 @@ async function postJsonRequest(params: {
 
 /**
  * Fetches real YouTube video metadata, caption transcript, and direct MP4/adaptive streams.
- * Supports authenticated YouTube cookies (YTDLP_COOKIES_PATH / YTDLP_COOKIES_B64),
- * validated proxies (YTDLP_PROXY), and multiple Innertube clients including ANDROID_KIDS/IOS_KIDS.
+ * Supports authenticated YouTube cookies (uploaded in-app, YTDLP_COOKIES_PATH, or YTDLP_COOKIES_B64)
+ * and multiple Innertube clients including ANDROID_KIDS/IOS_KIDS.
  */
 export async function fetchYouTubeVideoInfo(
   videoId: string,
@@ -1077,12 +1030,11 @@ export async function fetchYouTubeVideoInfo(
     ...(authCookies?.cookieHeader ? { Cookie: authCookies.cookieHeader } : {}),
   };
 
-  const proxyUrl = getConfiguredProxy();
   const [oembedResult, htmlResult] = await Promise.allSettled([
     fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(10_000),
     }).then(async (r) => (r.ok ? ((await r.json()) as { title?: string; author_name?: string }) : null)),
-    fetchTextWithOptionalProxy(canonicalUrl, watchHeaders, proxyUrl, 12_000),
+    fetchTextWithTimeout(canonicalUrl, watchHeaders, 12_000),
   ]);
 
   const oembed = oembedResult.status === 'fulfilled' ? oembedResult.value : null;
@@ -1132,34 +1084,6 @@ export async function fetchYouTubeVideoInfo(
   ): Promise<boolean> => {
     if (!isTrustedGoogleVideoStreamUrl(url)) return false;
     try {
-      if (proxyUrl) {
-        const { stdout } = await execFileAsync(
-          'curl',
-          [
-            '-sS',
-            '-4',
-            '-o',
-            '/dev/null',
-            '-w',
-            '%{http_code}',
-            '--max-time',
-            '8',
-            '--proxy',
-            proxyUrl,
-            '-A',
-            userAgent,
-            '-H',
-            'Accept: */*',
-            ...(cookieHeader ? ['-H', `Cookie: ${cookieHeader}`] : []),
-            '--',
-            url,
-          ],
-          { timeout: 10_000 }
-        );
-        const code = Number(stdout.trim());
-        return code === 200 || code === 206;
-      }
-
       const family = extractIpFamilyFromGoogleVideoUrl(url);
       const res = await openHttpsStreamWithRedirects({
         url,
@@ -1189,47 +1113,25 @@ export async function fetchYouTubeVideoInfo(
   ): Promise<{ videoUrl: string; audioUrl: string | null; height: number } | null> => {
     if (!isTrustedGoogleVideoStreamUrl(url)) return null;
     try {
-      let text = '';
-      if (proxyUrl) {
-        const { stdout } = await execFileAsync(
-          'curl',
-          [
-            '-fsSL',
-            '-4',
-            '--max-time',
-            '8',
-            '--proxy',
-            proxyUrl,
-            '-A',
-            userAgent,
-            ...(cookieHeader ? ['-H', `Cookie: ${cookieHeader}`] : []),
-            '--',
-            url,
-          ],
-          { maxBuffer: 2 * 1024 * 1024, timeout: 10_000 }
-        );
-        text = stdout;
-      } else {
-        const family = extractIpFamilyFromGoogleVideoUrl(url);
-        const res = await openHttpsStreamWithRedirects({
-          url,
-          method: 'GET',
-          headers: {
-            'User-Agent': userAgent,
-            Accept: '*/*',
-            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-          },
-          family,
-          timeoutMs: 6_000,
-          requireTrustedGoogleVideoRedirect: true,
-        });
-        const status = res.statusCode ?? 0;
-        if (status < 200 || status >= 300) {
-          res.destroy();
-          return null;
-        }
-        text = await readIncomingMessageText(res, 1024 * 1024);
+      const family = extractIpFamilyFromGoogleVideoUrl(url);
+      const res = await openHttpsStreamWithRedirects({
+        url,
+        method: 'GET',
+        headers: {
+          'User-Agent': userAgent,
+          Accept: '*/*',
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        family,
+        timeoutMs: 6_000,
+        requireTrustedGoogleVideoRedirect: true,
+      });
+      const status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        res.destroy();
+        return null;
       }
+      const text = await readIncomingMessageText(res, 1024 * 1024);
 
       return parseBestHlsVariantUrls(text, url);
     } catch {
@@ -1487,7 +1389,6 @@ export async function fetchYouTubeVideoInfo(
           contentCheckOk: true,
           racyCheckOk: true,
         }),
-        proxyUrl,
       })) as InnertubePlayerData | null;
 
       if (!data) continue;
@@ -1665,29 +1566,6 @@ async function streamUrlToLocalFile(params: {
   userAgent: string;
   cookieHeader?: string;
 }): Promise<void> {
-  const proxyUrl = getConfiguredProxy();
-  if (proxyUrl) {
-    const args = [
-      '-fsSL',
-      '-4',
-      '--max-time',
-      '1800',
-      '--proxy',
-      proxyUrl,
-      '-A',
-      params.userAgent,
-      '-H',
-      'Accept: */*',
-      ...(params.cookieHeader ? ['-H', `Cookie: ${params.cookieHeader}`] : []),
-      '-o',
-      params.targetPath,
-      '--',
-      params.url,
-    ];
-    await execFileAsync('curl', args, { timeout: 30 * 60_000 });
-    return;
-  }
-
   const family = extractIpFamilyFromGoogleVideoUrl(params.url);
   const res = await openHttpsStreamWithRedirects({
     url: params.url,
@@ -1743,12 +1621,10 @@ export async function downloadYouTubeStreamsToFile(params: {
   }
 
   if (isHls) {
-    const proxyUrl = getConfiguredProxy();
     const hlsInputOpts = [
       '-user_agent',
       userAgent,
       ...(cookieHeader ? ['-headers', `Cookie: ${cookieHeader}\r\n`] : []),
-      ...(proxyUrl && proxyUrl.startsWith('http://') ? ['-http_proxy', proxyUrl] : []),
     ];
 
     const ffmpegArgs = audioStreamUrl

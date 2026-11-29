@@ -688,8 +688,6 @@ export async function fetchYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus>
       cookieCount: 0,
       hasAuthSession: false,
       updatedAt: null,
-      hasProxy: false,
-      proxySource: 'none',
     };
   }
 
@@ -715,8 +713,6 @@ export async function fetchYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus>
     cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
     hasAuthSession: Boolean(data.hasAuthSession),
     updatedAt: data.updatedAt ?? null,
-    hasProxy: Boolean(data.hasProxy),
-    proxySource: data.proxySource ?? 'none',
   };
 }
 
@@ -728,8 +724,6 @@ export async function saveYouTubeCookies(cookiesText: string): Promise<YouTubeCo
       cookieCount: 12,
       hasAuthSession: true,
       updatedAt: new Date().toISOString(),
-      hasProxy: false,
-      proxySource: 'none',
     };
   }
 
@@ -771,8 +765,6 @@ export async function saveYouTubeCookies(cookiesText: string): Promise<YouTubeCo
     cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
     hasAuthSession: Boolean(data.hasAuthSession),
     updatedAt: data.updatedAt ?? null,
-    hasProxy: Boolean(data.hasProxy),
-    proxySource: data.proxySource ?? 'none',
   };
 }
 
@@ -784,8 +776,6 @@ export async function clearYouTubeCookies(): Promise<YouTubeCookiesStatus> {
       cookieCount: 0,
       hasAuthSession: false,
       updatedAt: null,
-      hasProxy: false,
-      proxySource: 'none',
     };
   }
 
@@ -823,116 +813,6 @@ export async function clearYouTubeCookies(): Promise<YouTubeCookiesStatus> {
     cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
     hasAuthSession: Boolean(data.hasAuthSession),
     updatedAt: data.updatedAt ?? null,
-    hasProxy: Boolean(data.hasProxy),
-    proxySource: data.proxySource ?? 'none',
-  };
-}
-
-export async function saveYouTubeProxy(proxyUrl: string): Promise<YouTubeCookiesStatus> {
-  if (isMockMode()) {
-    return {
-      configured: true,
-      source: 'uploaded',
-      cookieCount: 12,
-      hasAuthSession: true,
-      updatedAt: new Date().toISOString(),
-      hasProxy: true,
-      proxySource: 'uploaded',
-    };
-  }
-
-  const sendSave = async (token: string) =>
-    fetch(`${API_BASE_URL}/api/youtube-proxy`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ proxyUrl }),
-    });
-
-  let token = await ensureSocialSessionToken();
-  let response = await sendSave(token);
-  if (response.status === 401) {
-    socialSessionToken = null;
-    token = await ensureSocialSessionToken();
-    response = await sendSave(token);
-  }
-
-  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeCookiesStatus> & {
-    error?: string;
-    code?: string;
-  };
-
-  if (!response.ok || typeof data.configured !== 'boolean') {
-    throw new ApiError(
-      data.error ?? `Unable to save YouTube proxy (HTTP ${response.status}).`,
-      response.status,
-      data.code
-    );
-  }
-
-  return {
-    configured: data.configured,
-    source: data.source ?? 'none',
-    cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
-    hasAuthSession: Boolean(data.hasAuthSession),
-    updatedAt: data.updatedAt ?? null,
-    hasProxy: Boolean(data.hasProxy),
-    proxySource: data.proxySource ?? 'uploaded',
-  };
-}
-
-export async function clearYouTubeProxy(): Promise<YouTubeCookiesStatus> {
-  if (isMockMode()) {
-    return {
-      configured: false,
-      source: 'none',
-      cookieCount: 0,
-      hasAuthSession: false,
-      updatedAt: null,
-      hasProxy: false,
-      proxySource: 'none',
-    };
-  }
-
-  const sendDelete = async (token: string) =>
-    fetch(`${API_BASE_URL}/api/youtube-proxy`, {
-      method: 'DELETE',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-  let token = await ensureSocialSessionToken();
-  let response = await sendDelete(token);
-  if (response.status === 401) {
-    socialSessionToken = null;
-    token = await ensureSocialSessionToken();
-    response = await sendDelete(token);
-  }
-
-  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeCookiesStatus> & {
-    error?: string;
-  };
-
-  if (!response.ok || typeof data.configured !== 'boolean') {
-    throw new ApiError(
-      data.error ?? `Unable to clear YouTube proxy (HTTP ${response.status}).`,
-      response.status
-    );
-  }
-
-  return {
-    configured: data.configured,
-    source: data.source ?? 'none',
-    cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
-    hasAuthSession: Boolean(data.hasAuthSession),
-    updatedAt: data.updatedAt ?? null,
-    hasProxy: Boolean(data.hasProxy),
-    proxySource: data.proxySource ?? 'none',
   };
 }
 

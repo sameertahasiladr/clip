@@ -5,11 +5,7 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment } from '../types.js';
-import {
-  getEffectiveProxyUrl,
-  getRuntimeYouTubeCookiesRaw,
-  isValidPublicProxyUrl,
-} from './cookieStore.js';
+import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,16 +22,6 @@ function assertPathInside(baseDir: string, targetPath: string): string {
     throw new Error('Attempted filesystem access outside the job working directory.');
   }
   return resolvedTarget;
-}
-
-export function isValidProxyUrl(raw: string): boolean {
-  return isValidPublicProxyUrl(raw);
-}
-
-function redactProxyFromLog(message: string): string {
-  return message
-    .replace(/(--proxy\s+)(\S+)/g, '$1[REDACTED]')
-    .replace(/((?:https?|socks5h?):\/\/)([^@\s]+@)/gi, '$1[REDACTED]@');
 }
 
 /**
@@ -287,18 +273,6 @@ async function buildYtDlpBaseArgs(
     }
   }
 
-  const proxyUrl = getEffectiveProxyUrl();
-  if (proxyUrl) {
-    args.push('--proxy', proxyUrl);
-  } else {
-    const rawEnvProxy = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
-    if (rawEnvProxy && !isValidProxyUrl(rawEnvProxy)) {
-      logger.warn(
-        'YTDLP_PROXY is set but invalid; expected public http://, https://, socks5://, or socks5h:// URL'
-      );
-    }
-  }
-
   return args;
 }
 
@@ -509,11 +483,9 @@ export async function downloadVideo(
   });
   const hasCookies =
     ipv4BaseArgs.includes('--cookies') || ipv4BaseArgs.includes('--cookies-from-browser');
-  const hasProxy = ipv4BaseArgs.includes('--proxy');
 
   logger.info('Starting yt-dlp download', {
     hasCookies,
-    hasProxy,
     allowLowResFallback,
   });
 
@@ -566,11 +538,11 @@ export async function downloadVideo(
         return downloaded;
       }
     } catch (err) {
-      const safeReason = redactProxyFromLog(err instanceof Error ? err.message : 'unknown');
-      lastError = new Error(safeReason);
+      const reason = err instanceof Error ? err.message : 'unknown';
+      lastError = err;
       logger.warn('yt-dlp strategy failed; trying next strategy', {
         strategy: strategy.name,
-        reason: safeReason,
+        reason,
       });
     }
   }

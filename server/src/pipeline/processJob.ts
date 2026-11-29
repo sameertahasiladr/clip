@@ -444,7 +444,7 @@ export async function processClipJob(jobId: string, store: JobStore): Promise<vo
 
         if (botBlocked) {
           throw new Error(
-            'YouTube blocked this cloud server IP with HTTP 403 / bot verification (even with cookies). Click "Add YouTube Cookies" to add a residential proxy URL (or set YTDLP_PROXY in your host environment variables) and try again.'
+            'YouTube blocked this cloud server IP with HTTP 403 / bot verification. Click "Add YouTube Cookies" to upload a fresh Incognito cookies.txt export and try again.'
           );
         }
 

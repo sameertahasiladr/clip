@@ -11,13 +11,10 @@ import {
   validateSelectedMoments,
 } from './validation.js';
 import {
-  clearRuntimeProxyUrl,
   clearRuntimeYouTubeCookies,
-  getEffectiveProxyUrl,
   getRuntimeYouTubeCookiesRaw,
   getYouTubeCookiesStatus,
   sanitizeYouTubeCookiesText,
-  setRuntimeProxyUrl,
   setRuntimeYouTubeCookies,
 } from './services/cookieStore.js';
 import {
@@ -25,7 +22,6 @@ import {
   YTDLP_DOWNLOAD_STRATEGIES,
   YTDLP_QUALITY_SORT,
   isValidCookiesBrowser,
-  isValidProxyUrl,
   parseSubtitlesToSegments,
 } from './services/ytdlp.js';
 import {
@@ -348,20 +344,6 @@ test('parseNetscapeCookies & buildYouTubeCookieHeaders build SAPISIDHASH and fil
   assert.ok(headers.cookieHeader.includes('SAPISID=test_sapisid_value'));
   assert.ok(!headers.cookieHeader.includes('should_not_be_included'));
   assert.match(headers.authorization ?? '', /^SAPISIDHASH \d+_[0-9a-f]{40}$/);
-});
-
-test('isValidProxyUrl accepts public http/https/socks5 proxies and blocks loopback/private/metadata hosts', () => {
-  assert.equal(isValidProxyUrl('http://user:pass@proxy.example.com:8080'), true);
-  assert.equal(isValidProxyUrl('socks5://proxy.example.com:1080'), true);
-  assert.equal(isValidProxyUrl('socks5h://user:pass@203.0.113.10:1080'), true);
-  assert.equal(isValidProxyUrl('socks5://127.0.0.1:1080'), false);
-  assert.equal(isValidProxyUrl('http://localhost:8080'), false);
-  assert.equal(isValidProxyUrl('http://10.0.0.1:8080'), false);
-  assert.equal(isValidProxyUrl('http://192.168.1.5:3128'), false);
-  assert.equal(isValidProxyUrl('http://169.254.169.254:80'), false);
-  assert.equal(isValidProxyUrl('http://metadata.google.internal:80'), false);
-  assert.equal(isValidProxyUrl('file:///etc/passwd'), false);
-  assert.equal(isValidProxyUrl('not-a-url'), false);
 });
 
 test('buildAssSubtitles chunks and wraps long caption lines so they never clip horizontally', () => {
@@ -1136,21 +1118,6 @@ test('cookieStore sanitizes Netscape & base64 YouTube cookies, strips unrelated 
 
   clearRuntimeYouTubeCookies();
   assert.equal(getRuntimeYouTubeCookiesRaw(), null);
-
-  // Runtime residential proxy management & SSRF blocking
-  assert.equal(setRuntimeProxyUrl('http://127.0.0.1:8080').valid, false);
-  assert.equal(setRuntimeProxyUrl('http://169.254.169.254:80').valid, false);
-  assert.equal(setRuntimeProxyUrl('http://user:pass@proxy.example.com:8080').valid, true);
-  assert.equal(getEffectiveProxyUrl(), 'http://user:pass@proxy.example.com:8080');
-
-  const statusWithProxy = await getYouTubeCookiesStatus();
-  assert.equal(statusWithProxy.hasProxy, true);
-  assert.equal(statusWithProxy.proxySource, 'uploaded');
-  assert.ok(!JSON.stringify(statusWithProxy).includes('proxy.example.com'));
-
-  clearRuntimeProxyUrl();
-  const statusClearedProxy = await getYouTubeCookiesStatus();
-  assert.equal(statusClearedProxy.proxySource, 'none');
 
   // Rejects non-Netscape or unrelated-only input
   const invalid = sanitizeYouTubeCookiesText('.example.com\tTRUE\t/\tTRUE\t1799999999\tFOO\tbar');
