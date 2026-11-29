@@ -79,6 +79,38 @@ export function detectUploadedAudioExtension(
   return null;
 }
 
+/**
+ * Verifies uploaded video magic bytes so only valid video containers (MP4, MOV, WebM, MKV, AVI)
+ * can be stored for server-side FFmpeg 4K vertical clipping.
+ */
+export function detectUploadedVideoExtension(
+  buffer: Buffer
+): 'mp4' | 'mov' | 'webm' | 'mkv' | 'avi' | null {
+  if (buffer.length < 12) return null;
+
+  // ISO Base Media (MP4 / QuickTime MOV): ....ftyp
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('ascii');
+    return brand === 'qt  ' ? 'mov' : 'mp4';
+  }
+
+  // EBML container (WebM / Matroska MKV): 1A 45 DF A3
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    const headerSample = buffer.subarray(0, Math.min(buffer.length, 64)).toString('ascii').toLowerCase();
+    return headerSample.includes('webm') ? 'webm' : 'mkv';
+  }
+
+  // AVI: RIFF....AVI 
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'AVI '
+  ) {
+    return 'avi';
+  }
+
+  return null;
+}
+
 export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }): express.Router {
   const { store, queue } = deps;
   const router = express.Router();
@@ -275,19 +307,32 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
     }
   });
 
-  // Direct video upload endpoint so users can cut & download real 9:16 MP4 clips from any local video file
+  // Direct video upload endpoint so users can cut & download real 4K 9:16 MP4 clips from any local video file
   router.post(
     '/jobs/upload',
     createJobRateLimiter,
     express.raw({
       type: ['video/*', 'application/octet-stream'],
-      limit: '150mb',
+      limit: '500mb',
     }),
     async (req, res, next) => {
       try {
         const buffer = req.body;
         if (!Buffer.isBuffer(buffer) || buffer.length < 1024) {
-          throw new AppError('Upload a valid video file (MP4, MOV, or WebM).', 400, 'INVALID_UPLOAD');
+          throw new AppError(
+            'Upload a valid video file (MP4, MOV, WebM, MKV, or AVI up to 500 MB).',
+            400,
+            'INVALID_UPLOAD'
+          );
+        }
+
+        const ext = detectUploadedVideoExtension(buffer);
+        if (!ext) {
+          throw new AppError(
+            'Unsupported video file format. Please upload an MP4, MOV, WebM, MKV, or AVI video file.',
+            400,
+            'UNSUPPORTED_VIDEO_FORMAT'
+          );
         }
 
         const rawLen = Number(req.query.clipLength);
@@ -300,13 +345,40 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
         const captions = req.query.captions !== 'false';
         const videoLayout =
           req.query.videoLayout === 'vertical-blur' ? 'vertical-blur' : 'vertical-fill';
-        const audioMode = req.query.audioMode === 'mute' ? 'mute' : 'original';
-        const rawFilename = typeof req.query.filename === 'string' ? req.query.filename : 'Uploaded Video';
-        const cleanTitle = rawFilename.replace(/\.[^.]+$/, '').replace(/[^\w\s-]/g, ' ').trim().slice(0, 80) || 'Uploaded Video';
+        const rawAudioMode = req.query.audioMode;
+        const audioMode =
+          rawAudioMode === 'mute'
+            ? 'mute'
+            : rawAudioMode === 'custom-audio'
+              ? 'custom-audio'
+              : 'original';
+
+        let customAudioTrackId: string | undefined;
+        if (audioMode === 'custom-audio') {
+          const rawTrackId =
+            typeof req.query.customAudioTrackId === 'string' ? req.query.customAudioTrackId : '';
+          if (!isValidJobId(rawTrackId)) {
+            throw new AppError(
+              'Upload a royalty-free audio track before selecting Replace Audio.',
+              400,
+              'INVALID_AUDIO_TRACK_ID'
+            );
+          }
+          customAudioTrackId = rawTrackId;
+        }
+
+        const rawFilename =
+          typeof req.query.filename === 'string' ? req.query.filename : 'Uploaded Video';
+        const cleanTitle =
+          rawFilename
+            .replace(/\.[^.]+$/, '')
+            .replace(/[^\w\s-]/g, ' ')
+            .trim()
+            .slice(0, 80) || 'Uploaded Video';
 
         const jobId = crypto.randomUUID();
         const uploadDir = path.resolve(UPLOADS_BASE_DIR, jobId);
-        const uploadPath = path.resolve(uploadDir, 'source.mp4');
+        const uploadPath = path.resolve(uploadDir, `source.${ext}`);
 
         if (
           !uploadDir.startsWith(UPLOADS_BASE_DIR + path.sep) ||
@@ -325,6 +397,7 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
           captions,
           videoLayout,
           audioMode,
+          ...(customAudioTrackId ? { customAudioTrackId } : {}),
           uploadedFilePath: uploadPath,
           sourceTitle: cleanTitle,
         });
@@ -332,10 +405,12 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
 
         logger.info('Enqueued uploaded video clip job', {
           jobId,
+          ext,
           sizeBytes: buffer.length,
           clipLength,
           clipCount,
           captions,
+          audioMode,
         });
 
         res.status(202).json({ jobId });

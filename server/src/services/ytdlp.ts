@@ -219,20 +219,28 @@ async function resolveBgutilServerHome(): Promise<string | null> {
 
 async function buildYtDlpBaseArgs(
   jobDir?: string,
-  options?: { forceIpv4?: boolean; omitCookies?: boolean; impersonateChrome?: boolean }
+  options?: {
+    forceIpv4?: boolean;
+    omitCookies?: boolean;
+    impersonateChrome?: boolean;
+    useBgutilPot?: boolean;
+  }
 ): Promise<string[]> {
   const cmd = await resolveYtDlpCommand();
   const forceIpv4 = options?.forceIpv4 ?? true;
   const omitCookies = options?.omitCookies ?? false;
+  const useBgutilPot = options?.useBgutilPot ?? false;
   const args = [
     ...(forceIpv4 ? ['--force-ipv4'] : []),
     '--no-playlist',
     '--retries',
-    '3',
-    '--fragment-retries',
-    '3',
-    '--extractor-retries',
     '2',
+    '--fragment-retries',
+    '2',
+    '--extractor-retries',
+    '1',
+    '--sleep-requests',
+    '1',
   ];
 
   if (options?.impersonateChrome && cmd?.supportsImpersonateChrome) {
@@ -255,10 +263,13 @@ async function buildYtDlpBaseArgs(
     args.push('--remote-components', 'ejs:github');
   }
 
-  // Wire local bgutil-ytdlp-pot-provider script backend when installed in Docker/server
-  const bgutilHome = await resolveBgutilServerHome();
-  if (bgutilHome) {
-    args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
+  // Wire local bgutil-ytdlp-pot-provider script backend ONLY for web-based strategies
+  // so API-direct clients (android_vr/ios/tv/web_embedded) never block on Node cold-start timeouts.
+  if (useBgutilPot) {
+    const bgutilHome = await resolveBgutilServerHome();
+    if (bgutilHome) {
+      args.push('--extractor-args', `youtubepot-bgutilscript:server_home=${bgutilHome}`);
+    }
   }
 
   if (!omitCookies) {
@@ -331,92 +342,71 @@ export const YTDLP_DOWNLOAD_STRATEGIES: ReadonlyArray<{
   forceIpv4?: boolean;
   skipCookies?: boolean;
   impersonateChrome?: boolean;
+  useBgutilPot?: boolean;
   isLowResFallback?: boolean;
 }> = [
   {
-    // 1. yt-dlp native default + Deno/Node EJS + Chrome TLS impersonation (when curl_cffi installed)
+    // 1. yt-dlp native web client + Deno/Node EJS + bgutil PO token + Chrome TLS impersonation
     name: 'default-hd',
     extraArgs: [],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
     impersonateChrome: true,
+    useBgutilPot: true,
   },
   {
-    // 2. Pure Android VR client — serves true 4K 2160p VP9/AV1 adaptive streams without cookies
+    // 2. Android VR API-direct client — serves 4K/1080p streams without cookies or /watch HTML 429s
     name: 'android_vr-4k',
-    extraArgs: ['--extractor-args', 'youtube:player_client=android_vr'],
+    extraArgs: ['--extractor-args', 'youtube:player_client=android_vr;player_skip=webpage,configs'],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
     skipCookies: true,
   },
   {
-    // 3. Smart TV client — serves true 4K 2160p/1440p/1080p adaptive streams (supports cookies)
+    // 3. Smart TV API-direct client — supports cookies without Chrome header clash or /watch HTML 429s
     name: 'tv-4k',
-    extraArgs: ['--extractor-args', 'youtube:player_client=tv'],
+    extraArgs: ['--extractor-args', 'youtube:player_client=tv;player_skip=webpage,configs'],
     format: YTDLP_HD_QUALITY_FORMAT,
     sort: YTDLP_QUALITY_SORT,
-    impersonateChrome: true,
   },
   {
-    // 4. Safari HLS + adaptive fallback (bypasses HTTPS adaptive GVS PO-token 403s)
+    // 4. Embedded web player — frequently bypasses main /watch 403 and bot checks
+    name: 'web_embedded-hd',
+    extraArgs: [
+      '--extractor-args',
+      'youtube:player_client=web_embedded;player_skip=webpage,configs',
+    ],
+    format: YTDLP_HD_QUALITY_FORMAT,
+    sort: YTDLP_QUALITY_SORT,
+  },
+  {
+    // 5. Safari HLS + adaptive fallback (bypasses HTTPS adaptive GVS PO-token 403s)
     name: 'web_safari-hls-hd',
     extraArgs: ['--extractor-args', 'youtube:player_client=web_safari'],
     format:
       'bestvideo[height>=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720]+bestaudio/best[height>=720]',
     sort: YTDLP_QUALITY_SORT,
     impersonateChrome: true,
+    useBgutilPot: true,
   },
   {
-    // 5. iOS HLS streams (1080p/4K HLS fallback — runs without cookies so yt-dlp does not skip it)
+    // 6. iOS HLS API-direct client — runs without cookies and skips /watch HTML
     name: 'ios-hls-hd',
-    extraArgs: ['--extractor-args', 'youtube:player_client=ios'],
+    extraArgs: ['--extractor-args', 'youtube:player_client=ios;player_skip=webpage,configs'],
     format:
       'bestvideo[height>=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height>=720][protocol^=m3u8]+bestaudio[protocol^=m3u8]/best[height>=720][protocol^=m3u8]/bestvideo[height>=720]+bestaudio',
     sort: YTDLP_QUALITY_SORT,
     skipCookies: true,
   },
   {
-    // 6. Mobile web client (frequently avoids desktop 403s while keeping 1080p/4K)
-    name: 'mweb-hd',
-    extraArgs: ['--extractor-args', 'youtube:player_client=mweb'],
-    format: YTDLP_HD_QUALITY_FORMAT,
-    sort: YTDLP_QUALITY_SORT,
-    impersonateChrome: true,
-  },
-  {
-    // 7. Dual-stack (IPv6-enabled) default fallback when IPv4 CGNAT is rate-limited with HTTP 403
-    name: 'default-dualstack-4k',
-    extraArgs: [],
-    format: YTDLP_HD_QUALITY_FORMAT,
-    sort: YTDLP_QUALITY_SORT,
-    forceIpv4: false,
-    impersonateChrome: true,
-  },
-  {
-    // 8. Final fallback only when no HD/4K source exists via yt-dlp or direct stream
-    name: 'best-any-fallback',
-    extraArgs: [],
-    format: YTDLP_BEST_QUALITY_FORMAT,
-    sort: YTDLP_QUALITY_SORT,
-    impersonateChrome: true,
-    isLowResFallback: true,
-  },
-  {
-    // 9. Multi-client resilient fallback (tv/web_safari/mweb/tv_simply) when default web SABR skips formats
-    name: 'multi-client-any-fallback',
-    extraArgs: ['--extractor-args', 'youtube:player_client=tv,web_safari,mweb'],
+    // 7. Resilient low-res fallback via TV Simply + Mobile Web API-direct clients
+    name: 'tv_simply-any-fallback',
+    extraArgs: [
+      '--extractor-args',
+      'youtube:player_client=tv_simply,mweb;player_skip=webpage,configs',
+    ],
     format: 'bv*+ba/b',
     sort: YTDLP_QUALITY_SORT,
-    impersonateChrome: true,
-    isLowResFallback: true,
-  },
-  {
-    // 10. Unauthenticated android_vr/ios any-resolution fallback in case cookies triggered API 403
-    name: 'no-cookie-android_vr-fallback',
-    extraArgs: ['--extractor-args', 'youtube:player_client=android_vr,ios'],
-    format: 'bv*+ba/b',
-    sort: YTDLP_QUALITY_SORT,
-    skipCookies: true,
     isLowResFallback: true,
   },
 ];
@@ -460,7 +450,7 @@ async function locateDownloadedSourceFile(jobDir: string): Promise<string | null
 /**
  * Downloads the highest available YouTube video & audio quality (including 4K/1440p/1080p60)
  * losslessly remuxed into the confined job directory, automatically retrying 4K adaptive, HLS,
- * dual-stack, Chrome TLS impersonation, and alternative player client strategies.
+ * Chrome TLS impersonation, and API-direct player client strategies.
  */
 export async function downloadVideo(
   canonicalUrl: string,
@@ -469,20 +459,9 @@ export async function downloadVideo(
 ): Promise<string> {
   const allowLowResFallback = options?.allowLowResFallback ?? true;
   const outputTemplate = assertPathInside(jobDir, path.join(jobDir, 'source.%(ext)s'));
-  const ipv4BaseArgs = await buildYtDlpBaseArgs(jobDir, {
-    forceIpv4: true,
-    impersonateChrome: true,
-  });
-  const dualStackBaseArgs = await buildYtDlpBaseArgs(jobDir, {
-    forceIpv4: false,
-    impersonateChrome: true,
-  });
-  const noCookieIpv4BaseArgs = await buildYtDlpBaseArgs(jobDir, {
-    forceIpv4: true,
-    omitCookies: true,
-  });
+  const probeCookiesArgs = await buildYtDlpBaseArgs(jobDir);
   const hasCookies =
-    ipv4BaseArgs.includes('--cookies') || ipv4BaseArgs.includes('--cookies-from-browser');
+    probeCookiesArgs.includes('--cookies') || probeCookiesArgs.includes('--cookies-from-browser');
 
   logger.info('Starting yt-dlp download', {
     hasCookies,
@@ -490,7 +469,7 @@ export async function downloadVideo(
   });
 
   // When authenticated cookies are present, try cookie-compatible clients first, then
-  // fall back to cookie-free clients (android_vr/ios) without passing --cookies.
+  // fall back to cookie-free API clients (android_vr/ios) without passing --cookies.
   const orderedStrategies = hasCookies
     ? [
         ...YTDLP_DOWNLOAD_STRATEGIES.filter((s) => !s.skipCookies),
@@ -505,11 +484,12 @@ export async function downloadVideo(
       continue;
     }
     await cleanupPartialSourceFiles(jobDir);
-    const baseArgs = strategy.skipCookies
-      ? noCookieIpv4BaseArgs
-      : strategy.forceIpv4 === false
-        ? dualStackBaseArgs
-        : ipv4BaseArgs;
+    const baseArgs = await buildYtDlpBaseArgs(jobDir, {
+      forceIpv4: strategy.forceIpv4 ?? true,
+      omitCookies: strategy.skipCookies ?? false,
+      impersonateChrome: strategy.impersonateChrome ?? false,
+      useBgutilPot: strategy.useBgutilPot ?? false,
+    });
     try {
       await execYtDlp(
         [

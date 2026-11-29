@@ -69,7 +69,7 @@ import {
   buildYouTubeOAuthUrl,
 } from './services/socialOAuth.js';
 import { formatYouTubeUploadMetadata } from './services/socialPublish.js';
-import { detectUploadedAudioExtension } from './app.js';
+import { detectUploadedAudioExtension, detectUploadedVideoExtension } from './app.js';
 
 test('parseTimedTextXml extracts format-3 and legacy YouTube captions cleanly', () => {
   const xml = `<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body><p t="18640" d="3240">We&#39;re no strangers to love</p><p t="22640" d="4320">You know the rules &amp; so do I</p></body></timedtext>`;
@@ -1124,11 +1124,73 @@ test('cookieStore sanitizes Netscape & base64 YouTube cookies, strips unrelated 
   assert.equal(invalid.valid, false);
 });
 
+test('cookieStore strips unrelated *.google.com subdomains, drops expired rows, and deduplicates cookies', () => {
+  const bloated = [
+    '# Netscape HTTP Cookie File',
+    '.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\told_value',
+    '.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tlatest_value',
+    '.youtube.com\tTRUE\t/\tTRUE\t1000000000\tEXPIRED_COOKIE\tshould_drop',
+    'mail.google.com\tFALSE\t/\tTRUE\t1999999999\tGMAIL_AT\tshould_drop',
+    'drive.google.com\tFALSE\t/\tTRUE\t1999999999\tDRIVE_SID\tshould_drop',
+    'accounts.google.com\tFALSE\t/\tTRUE\t1999999999\tACCOUNT_CHOOSER\tkeep_me',
+    '.google.com\tTRUE\t/\tTRUE\t1999999999\tSID\tkeep_root_sid',
+  ].join('\n');
 
+  const res = sanitizeYouTubeCookiesText(bloated);
+  assert.equal(res.valid, true);
+  if (res.valid) {
+    assert.equal(res.cookieCount, 3);
+    assert.equal(res.hasAuthSession, true);
+    assert.ok(res.normalizedNetscapeText.includes('latest_value'));
+    assert.ok(!res.normalizedNetscapeText.includes('old_value'));
+    assert.ok(!res.normalizedNetscapeText.includes('EXPIRED_COOKIE'));
+    assert.ok(!res.normalizedNetscapeText.includes('mail.google.com'));
+    assert.ok(!res.normalizedNetscapeText.includes('drive.google.com'));
+    assert.ok(res.normalizedNetscapeText.includes('accounts.google.com'));
+  }
+});
 
+test('detectUploadedVideoExtension validates real video magic bytes and rejects non-video files', () => {
+  const mp4 = Buffer.from('\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00', 'latin1');
+  assert.equal(detectUploadedVideoExtension(mp4), 'mp4');
 
+  const mov = Buffer.from('\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00', 'latin1');
+  assert.equal(detectUploadedVideoExtension(mov), 'mov');
 
+  const webm = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]),
+    Buffer.from('webm\x00\x00\x00\x00', 'latin1'),
+  ]);
+  assert.equal(detectUploadedVideoExtension(webm), 'webm');
 
+  const mkv = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]),
+    Buffer.from('matroska', 'latin1'),
+  ]);
+  assert.equal(detectUploadedVideoExtension(mkv), 'mkv');
 
+  const avi = Buffer.from('RIFF\x24\x00\x00\x00AVI LIST', 'latin1');
+  assert.equal(detectUploadedVideoExtension(avi), 'avi');
 
+  assert.equal(detectUploadedVideoExtension(Buffer.from('<html>not a video</html>')), null);
+  assert.equal(detectUploadedVideoExtension(Buffer.from('tiny')), null);
+});
 
+test('YTDLP_DOWNLOAD_STRATEGIES isolate Chrome impersonation/bgutil-pot to web clients and skip /watch HTML on API clients', () => {
+  const androidVr = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'android_vr-4k');
+  assert.ok(androidVr);
+  assert.equal(androidVr.skipCookies, true);
+  assert.ok(!androidVr.impersonateChrome);
+  assert.ok(!androidVr.useBgutilPot);
+  assert.ok(androidVr.extraArgs.some((arg) => arg.includes('player_skip=webpage,configs')));
+
+  const tvClient = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'tv-4k');
+  assert.ok(tvClient);
+  assert.ok(!tvClient.impersonateChrome);
+  assert.ok(!tvClient.useBgutilPot);
+  assert.ok(tvClient.extraArgs.some((arg) => arg.includes('player_skip=webpage,configs')));
+
+  const embedded = YTDLP_DOWNLOAD_STRATEGIES.find((s) => s.name === 'web_embedded-hd');
+  assert.ok(embedded);
+  assert.ok(embedded.extraArgs.some((arg) => arg.includes('player_client=web_embedded')));
+});

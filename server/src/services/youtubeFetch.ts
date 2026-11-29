@@ -173,6 +173,7 @@ export interface ParsedNetscapeCookie {
  */
 export function parseNetscapeCookies(rawText: string): ParsedNetscapeCookie[] {
   const cookies: ParsedNetscapeCookie[] = [];
+  const nowSeconds = Math.floor(Date.now() / 1000);
   for (const rawLine of rawText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -181,6 +182,8 @@ export function parseNetscapeCookies(rawText: string): ParsedNetscapeCookie[] {
     const parts = line.split('\t');
     if (parts.length < 7) continue;
     const domain = parts[0].toLowerCase().replace(/^#httponly_/, '');
+    const expirySeconds = /^\d+$/.test(parts[4].trim()) ? Number.parseInt(parts[4].trim(), 10) : 0;
+    if (expirySeconds > 0 && expirySeconds < nowSeconds) continue;
     const name = parts[5].trim();
     const value = parts[6].trim();
     if (!name) continue;
@@ -188,7 +191,8 @@ export function parseNetscapeCookies(rawText: string): ParsedNetscapeCookie[] {
       domain === 'youtube.com' ||
       domain.endsWith('.youtube.com') ||
       domain === 'google.com' ||
-      domain.endsWith('.google.com')
+      domain === '.google.com' ||
+      domain === 'accounts.google.com'
     ) {
       cookies.push({ domain, name, value });
     }

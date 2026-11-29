@@ -6,8 +6,12 @@ export const MAX_COOKIES_TEXT_BYTES = 512 * 1024; // 512 KB
 const ALLOWED_COOKIE_DOMAINS = new Set([
   'youtube.com',
   '.youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
   'google.com',
   '.google.com',
+  'accounts.google.com',
 ]);
 
 const AUTH_SESSION_COOKIE_NAMES = new Set([
@@ -43,7 +47,7 @@ export interface YouTubeCookiesStatus {
 function isAllowedYouTubeDomain(rawDomain: string): boolean {
   const domain = rawDomain.trim().toLowerCase().replace(/^#httponly_/, '');
   if (ALLOWED_COOKIE_DOMAINS.has(domain)) return true;
-  return domain.endsWith('.youtube.com') || domain.endsWith('.google.com');
+  return domain.endsWith('.youtube.com');
 }
 
 function decodeCookiesInput(rawInput: string): string {
@@ -71,8 +75,8 @@ function decodeCookiesInput(rawInput: string): string {
 
 /**
  * Validates and sanitizes Netscape cookies.txt text (or base64-encoded cookies.txt),
- * retaining ONLY well-formed YouTube/Google domain cookie rows and discarding any
- * unrelated website cookies or control characters.
+ * retaining ONLY non-expired, deduplicated YouTube and root Google auth cookie rows and
+ * discarding unrelated subdomains, expired tokens, and control characters.
  */
 export function sanitizeYouTubeCookiesText(
   rawInput: string
@@ -90,8 +94,8 @@ export function sanitizeYouTubeCookiesText(
     return { valid: false, error: 'Decoded cookies file is too large (maximum 512 KB).' };
   }
 
-  const keptLines: string[] = [];
-  let hasAuthSession = false;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const deduped = new Map<string, { line: string; isAuth: boolean }>();
 
   for (const rawLine of decoded.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
@@ -108,33 +112,43 @@ export function sanitizeYouTubeCookiesText(
     const [domainField, includeSubdomains, cookiePath, secureFlag, expiry, name, ...valueRest] =
       parts;
     const value = valueRest.join('\t');
+    const trimmedDomain = domainField.trim();
+    const trimmedName = name.trim();
 
-    if (!domainField || !name || !isAllowedYouTubeDomain(domainField)) {
+    if (!trimmedDomain || !trimmedName || !isAllowedYouTubeDomain(trimmedDomain)) {
+      continue;
+    }
+
+    const expirySeconds = /^\d+$/.test(expiry.trim()) ? Number.parseInt(expiry.trim(), 10) : 0;
+    if (expirySeconds > 0 && expirySeconds < nowSeconds) {
       continue;
     }
 
     const normSub = includeSubdomains.toUpperCase() === 'FALSE' ? 'FALSE' : 'TRUE';
     const normPath = cookiePath.startsWith('/') ? cookiePath : '/';
     const normSecure = secureFlag.toUpperCase() === 'FALSE' ? 'FALSE' : 'TRUE';
-    const normExpiry = /^\d+$/.test(expiry.trim()) ? expiry.trim() : '0';
+    const normExpiry = expirySeconds > 0 ? String(expirySeconds) : '0';
 
-    if (AUTH_SESSION_COOKIE_NAMES.has(name.trim())) {
-      hasAuthSession = true;
-    }
-
-    keptLines.push(
-      [domainField.trim(), normSub, normPath, normSecure, normExpiry, name.trim(), value].join('\t')
-    );
+    const dedupeKey = `${trimmedDomain.toLowerCase().replace(/^#httponly_/, '')}|${normPath}|${trimmedName}`;
+    deduped.set(dedupeKey, {
+      line: [trimmedDomain, normSub, normPath, normSecure, normExpiry, trimmedName, value].join(
+        '\t'
+      ),
+      isAuth: AUTH_SESSION_COOKIE_NAMES.has(trimmedName),
+    });
   }
 
-  if (keptLines.length === 0) {
+  const entries = Array.from(deduped.values());
+  if (entries.length === 0) {
     return {
       valid: false,
       error:
-        'No valid YouTube or Google Netscape cookie rows were found. Export cookies.txt from youtube.com using "Get cookies.txt LOCALLY" in Netscape format.',
+        'No active YouTube or Google Netscape cookie rows were found. Export a fresh cookies.txt from youtube.com using "Get cookies.txt LOCALLY" in Netscape format.',
     };
   }
 
+  const keptLines = entries.map((entry) => entry.line);
+  const hasAuthSession = entries.some((entry) => entry.isAuth);
   const normalizedNetscapeText = `# Netscape HTTP Cookie File\n# Sanitized YouTube/Google cookies only\n\n${keptLines.join('\n')}\n`;
 
   return {

@@ -125,7 +125,7 @@ function buildRelativeCaptionCues(
     .filter((cue) => cue.end > cue.start && cue.text.length > 0);
 }
 
-const ALLOWED_SOURCE_VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov']);
+const ALLOWED_SOURCE_VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi']);
 
 function isPathInsideBase(targetPath: string, baseDir: string): boolean {
   const resolvedBase = path.resolve(baseDir);

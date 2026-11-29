@@ -270,6 +270,7 @@ export interface CreateUploadJobPayload {
   captions: boolean;
   videoLayout?: VideoLayout;
   audioMode?: AudioMode;
+  customAudioTrackId?: string;
 }
 
 export async function createUploadJob(payload: CreateUploadJobPayload): Promise<CreateJobResponse> {
@@ -286,6 +287,7 @@ export async function createUploadJob(payload: CreateUploadJobPayload): Promise<
         captions: payload.captions,
         videoLayout,
         audioMode,
+        customAudioTrackId: payload.customAudioTrackId,
       },
       videoId: 'uploaddemo0',
       pollCount: 0,
@@ -303,6 +305,10 @@ export async function createUploadJob(payload: CreateUploadJobPayload): Promise<
     audioMode,
     filename: payload.file.name,
   });
+
+  if (audioMode === 'custom-audio' && payload.customAudioTrackId) {
+    params.set('customAudioTrackId', payload.customAudioTrackId);
+  }
 
   const contentType =
     payload.file.type && payload.file.type.startsWith('video/')
