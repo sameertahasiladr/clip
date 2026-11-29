@@ -433,11 +433,13 @@ export async function processClipJob(jobId: string, store: JobStore): Promise<vo
       if (!downloadedVideoPath) {
         const botBlocked =
           videoInfo.botCheckBlocked ||
-          /confirm you.?re not a bot|LOGIN_REQUIRED|Sign in/i.test(ytDlpErrorReason);
+          /confirm you.?re not a bot|LOGIN_REQUIRED|Sign in|Failed to extract any player response|HTTP Error 429|Too Many Requests/i.test(
+            ytDlpErrorReason
+          );
 
         if (botBlocked) {
           throw new Error(
-            'YouTube blocked unauthenticated download from this cloud server IP ("Sign in to confirm you\'re not a bot"). To enable server-side downloading for all YouTube links from a cloud host, set YTDLP_COOKIES_B64 (base64-encoded YouTube cookies.txt) or YTDLP_PROXY in your server environment, or run ClipGenie locally with Docker (docker compose up).'
+            'YouTube blocked unauthenticated download from this cloud server IP (datacenter bot check / player response blocked). Add YTDLP_PROXY (residential proxy URL) and/or YTDLP_COOKIES_B64 (base64 YouTube cookies.txt) in your host Environment Variables and redeploy.'
           );
         }
 

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment } from '../types.js';
+import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,6 +44,17 @@ export function isValidProxyUrl(raw: string): boolean {
  * or base64-encoded YTDLP_COOKIES_B64 (decoded safely inside the per-job temp folder).
  */
 export async function resolveCookiesFile(jobDir?: string): Promise<string | null> {
+  const runtimeRaw = getRuntimeYouTubeCookiesRaw();
+  if (runtimeRaw && jobDir) {
+    try {
+      const cookieFile = assertPathInside(jobDir, path.join(jobDir, 'cookies.txt'));
+      await fs.writeFile(cookieFile, runtimeRaw, { encoding: 'utf8', mode: 0o600 });
+      return cookieFile;
+    } catch {
+      logger.warn('Failed to write runtime YouTube cookies into temporary job directory');
+    }
+  }
+
   const cookiesPath = process.env.YTDLP_COOKIES_PATH?.trim() || config.ytdlpCookiesPath;
   if (cookiesPath) {
     try {
@@ -57,7 +69,11 @@ export async function resolveCookiesFile(jobDir?: string): Promise<string | null
   if (rawOrB64 && jobDir) {
     try {
       const looksRaw = rawOrB64.includes('\t') && rawOrB64.includes('youtube.com');
-      const decoded = looksRaw ? rawOrB64 : Buffer.from(rawOrB64, 'base64').toString('utf8');
+      const cleanedB64 = rawOrB64
+        .replace(/-----BEGIN [^-]+-----/g, '')
+        .replace(/-----END [^-]+-----/g, '')
+        .replace(/\s+/g, '');
+      const decoded = looksRaw ? rawOrB64 : Buffer.from(cleanedB64, 'base64').toString('utf8');
       if (decoded.trim().length > 0) {
         const cookieFile = assertPathInside(jobDir, path.join(jobDir, 'cookies.txt'));
         await fs.writeFile(cookieFile, decoded, { encoding: 'utf8', mode: 0o600 });
@@ -191,8 +207,12 @@ async function buildYtDlpBaseArgs(
   }
 
   const proxyUrl = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
-  if (proxyUrl && isValidProxyUrl(proxyUrl)) {
-    args.push('--proxy', proxyUrl);
+  if (proxyUrl) {
+    if (isValidProxyUrl(proxyUrl)) {
+      args.push('--proxy', proxyUrl);
+    } else {
+      logger.warn('YTDLP_PROXY is set but invalid; expected http://, https://, socks5://, or socks5h:// URL');
+    }
   }
 
   return args;

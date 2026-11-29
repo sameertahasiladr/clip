@@ -182,3 +182,13 @@ export interface YouTubeUploadedVideoStatus {
   checkedAt: string;
 }
 
+export interface YouTubeCookiesStatus {
+  configured: boolean;
+  source: 'uploaded' | 'env' | 'none';
+  cookieCount: number;
+  hasAuthSession: boolean;
+  updatedAt: string | null;
+  hasProxy: boolean;
+}
+
+

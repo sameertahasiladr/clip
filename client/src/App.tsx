@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ApiError,
   checkYouTubeCopyright,
+  clearYouTubeCookies,
   createJob,
   disconnectSocialAccount,
   fetchSocialAccounts,
+  fetchYouTubeCookiesStatus,
   getJobStatus,
   getSocialOAuthUrl,
+  saveYouTubeCookies,
   selectMetaPage,
   uploadCustomAudioTrack,
 } from './api';
@@ -18,6 +21,7 @@ import { HeroForm } from './components/HeroForm';
 import { ProcessingStepper } from './components/ProcessingStepper';
 import { ResultsGrid } from './components/ResultsGrid';
 import { SocialAccountsModal } from './components/SocialAccountsModal';
+import { YouTubeCookiesModal } from './components/YouTubeCookiesModal';
 import type {
   AudioMode,
   ClipItem,
@@ -29,6 +33,7 @@ import type {
   SourceCopyrightInfo,
   UploadedAudioTrackResponse,
   VideoLayout,
+  YouTubeCookiesStatus,
   YouTubePrivacyStatus,
 } from './types';
 import { validateYouTubeUrl } from './utils/youtube';
@@ -84,6 +89,14 @@ export default function App() {
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [youtubePrivacy, setYoutubePrivacy] = useState<YouTubePrivacyStatus>('public');
 
+  // Server-side YouTube cookies status (raw cookies never returned to browser)
+  const [cookiesStatus, setCookiesStatus] = useState<YouTubeCookiesStatus | null>(null);
+  const [isCookiesModalOpen, setIsCookiesModalOpen] = useState(false);
+  const [isSavingCookies, setIsSavingCookies] = useState(false);
+  const [isClearingCookies, setIsClearingCookies] = useState(false);
+  const [cookiesError, setCookiesError] = useState<string | null>(null);
+  const [cookiesSuccess, setCookiesSuccess] = useState<string | null>(null);
+
   const pollTimerRef = useRef<number | null>(null);
 
   const loadSocialAccounts = useCallback(async () => {
@@ -98,9 +111,19 @@ export default function App() {
     }
   }, []);
 
+  const loadCookiesStatus = useCallback(async () => {
+    try {
+      const next = await fetchYouTubeCookiesStatus();
+      setCookiesStatus(next);
+    } catch {
+      // Non-fatal when backend is unreachable
+    }
+  }, []);
+
   useEffect(() => {
     void loadSocialAccounts();
-  }, [loadSocialAccounts]);
+    void loadCookiesStatus();
+  }, [loadSocialAccounts, loadCookiesStatus]);
 
   // Listen for OAuth popup completion postMessage from /api/social/oauth/:provider/callback
   useEffect(() => {
@@ -192,6 +215,55 @@ export default function App() {
           ? err.message
           : 'Could not switch active Facebook Page.'
       );
+    }
+  };
+
+  const handleOpenCookiesModal = () => {
+    setCookiesError(null);
+    setCookiesSuccess(null);
+    setIsCookiesModalOpen(true);
+    void loadCookiesStatus();
+  };
+
+  const handleSaveYouTubeCookies = async (cookiesText: string): Promise<boolean> => {
+    setCookiesError(null);
+    setCookiesSuccess(null);
+    setIsSavingCookies(true);
+    try {
+      const updated = await saveYouTubeCookies(cookiesText);
+      setCookiesStatus(updated);
+      setCookiesSuccess(
+        `Saved ${updated.cookieCount} YouTube/Google cookies in server memory. You can now generate clips.`
+      );
+      return true;
+    } catch (err) {
+      setCookiesError(
+        err instanceof ApiError || err instanceof Error
+          ? err.message
+          : 'Could not save YouTube cookies.'
+      );
+      return false;
+    } finally {
+      setIsSavingCookies(false);
+    }
+  };
+
+  const handleClearYouTubeCookies = async () => {
+    setCookiesError(null);
+    setCookiesSuccess(null);
+    setIsClearingCookies(true);
+    try {
+      const updated = await clearYouTubeCookies();
+      setCookiesStatus(updated);
+      setCookiesSuccess('Uploaded YouTube cookies removed from server memory.');
+    } catch (err) {
+      setCookiesError(
+        err instanceof ApiError || err instanceof Error
+          ? err.message
+          : 'Could not remove uploaded YouTube cookies.'
+      );
+    } finally {
+      setIsClearingCookies(false);
     }
   };
 
@@ -435,6 +507,7 @@ export default function App() {
               isCheckingCopyright={isCheckingCopyright}
               preCheckError={preCheckError}
               connectedChannelId={socialAccounts?.youtube?.channelId ?? null}
+              youtubeCookiesConfigured={Boolean(cookiesStatus?.configured)}
               validationError={validationError}
               isSubmitting={isSubmitting}
               onUrlChange={handleUrlChange}
@@ -452,6 +525,7 @@ export default function App() {
                 setAudioUploadError(null);
               }}
               onCheckCopyright={() => void handleCheckCopyright()}
+              onOpenCookiesModal={handleOpenCookiesModal}
               onSubmit={handleSubmit}
             />
             <EmptyPreview />
@@ -490,6 +564,7 @@ export default function App() {
           <ErrorState
             message={jobError ?? 'An unexpected error occurred while creating your clips.'}
             onRetry={handleReset}
+            onOpenCookiesModal={handleOpenCookiesModal}
             onTrySample={() => {
               handleReset();
               setUrl(SAMPLE_YOUTUBE_URL);
@@ -512,6 +587,18 @@ export default function App() {
         onDisconnect={(platform) => void handleDisconnectPlatform(platform)}
         onSelectMetaPage={(pageId) => void handleSelectMetaPage(pageId)}
         onYouTubePrivacyChange={setYoutubePrivacy}
+      />
+
+      <YouTubeCookiesModal
+        isOpen={isCookiesModalOpen}
+        status={cookiesStatus}
+        isSaving={isSavingCookies}
+        isClearing={isClearingCookies}
+        error={cookiesError}
+        successMessage={cookiesSuccess}
+        onClose={() => setIsCookiesModalOpen(false)}
+        onSave={handleSaveYouTubeCookies}
+        onClear={handleClearYouTubeCookies}
       />
     </div>
   );

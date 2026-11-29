@@ -1,13 +1,22 @@
-import { AlertTriangle, PlayCircle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, KeyRound, PlayCircle, RotateCcw } from 'lucide-react';
 
 interface ErrorStateProps {
   message: string;
   onRetry: () => void;
   onTrySample?: () => void;
+  onOpenCookiesModal?: () => void;
 }
 
-export function ErrorState({ message, onRetry, onTrySample }: ErrorStateProps) {
-  const isCloudBotBlock = /confirm you.?re not a bot|YTDLP_COOKIES_B64/i.test(message);
+export function ErrorState({
+  message,
+  onRetry,
+  onTrySample,
+  onOpenCookiesModal,
+}: ErrorStateProps) {
+  const isCloudBotBlock =
+    /confirm you.?re not a bot|YTDLP_COOKIES_B64|YTDLP_PROXY|datacenter|Could not download this YouTube video/i.test(
+      message
+    );
 
   return (
     <section aria-label="Generation error" className="mx-auto max-w-2xl py-10">
@@ -29,6 +38,17 @@ export function ErrorState({ message, onRetry, onTrySample }: ErrorStateProps) {
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
             <span>Try again</span>
           </button>
+
+          {isCloudBotBlock && onOpenCookiesModal && (
+            <button
+              type="button"
+              onClick={onOpenCookiesModal}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-5 py-2.5 text-sm font-semibold text-fuchsia-100 hover:bg-fuchsia-500/25 transition-colors duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              <span>Add YouTube Cookies</span>
+            </button>
+          )}
 
           {isCloudBotBlock && onTrySample && (
             <button

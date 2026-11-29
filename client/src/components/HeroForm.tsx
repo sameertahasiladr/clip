@@ -2,6 +2,7 @@ import type { FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  KeyRound,
   Link2,
   Loader2,
   Music,
@@ -33,6 +34,7 @@ interface HeroFormProps {
   isCheckingCopyright: boolean;
   preCheckError: string | null;
   connectedChannelId: string | null;
+  youtubeCookiesConfigured: boolean;
   validationError: string | null;
   isSubmitting: boolean;
   onUrlChange: (value: string) => void;
@@ -44,6 +46,7 @@ interface HeroFormProps {
   onUploadCustomAudio: (file: File) => void;
   onClearCustomAudio: () => void;
   onCheckCopyright: () => void;
+  onOpenCookiesModal: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }
 
@@ -61,6 +64,7 @@ export function HeroForm({
   isCheckingCopyright,
   preCheckError,
   connectedChannelId,
+  youtubeCookiesConfigured,
   validationError,
   isSubmitting,
   onUrlChange,
@@ -72,6 +76,7 @@ export function HeroForm({
   onUploadCustomAudio,
   onClearCustomAudio,
   onCheckCopyright,
+  onOpenCookiesModal,
   onSubmit,
 }: HeroFormProps) {
   const preCheckAssessment = preCheckCopyright
@@ -167,24 +172,44 @@ export function HeroForm({
             </p>
           )}
 
-          <button
-            type="button"
-            disabled={isSubmitting || isCheckingCopyright || !url.trim()}
-            onClick={onCheckCopyright}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-fuchsia-400/40 hover:bg-fuchsia-500/10 hover:text-white transition-colors disabled:opacity-45"
-          >
-            {isCheckingCopyright ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-fuchsia-300" aria-hidden="true" />
-                <span>Checking license...</span>
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="h-3.5 w-3.5 text-fuchsia-300" aria-hidden="true" />
-                <span>Check Copyright Before Clipping</span>
-              </>
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCookiesModal}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 ${
+                youtubeCookiesConfigured
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                  : 'border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:border-fuchsia-400/40 hover:bg-fuchsia-500/10 hover:text-white'
+              }`}
+            >
+              <KeyRound
+                className={`h-3.5 w-3.5 ${
+                  youtubeCookiesConfigured ? 'text-emerald-300' : 'text-fuchsia-300'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{youtubeCookiesConfigured ? 'YouTube Cookies Active' : 'Add YouTube Cookies'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSubmitting || isCheckingCopyright || !url.trim()}
+              onClick={onCheckCopyright}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-fuchsia-400/40 hover:bg-fuchsia-500/10 hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+            >
+              {isCheckingCopyright ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-fuchsia-300" aria-hidden="true" />
+                  <span>Checking license...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="h-3.5 w-3.5 text-fuchsia-300" aria-hidden="true" />
+                  <span>Check Copyright Before Clipping</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {preCheckError && (

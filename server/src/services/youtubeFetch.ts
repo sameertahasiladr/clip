@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import type { TranscriptSegment, YouTubeLicenseType } from '../types.js';
+import { getRuntimeYouTubeCookiesRaw } from './cookieStore.js';
 import { isValidProxyUrl } from './ytdlp.js';
 
 const execFileAsync = promisify(execFile);
@@ -121,14 +122,12 @@ export async function inspectYouTubeCopyright(
     ...(authCookies?.cookieHeader ? { Cookie: authCookies.cookieHeader } : {}),
   };
 
+  const proxyUrl = getConfiguredProxy();
   const [oembedResult, htmlResult] = await Promise.allSettled([
     fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(8_000),
     }).then(async (r) => (r.ok ? ((await r.json()) as { title?: string; author_name?: string }) : null)),
-    fetch(canonicalUrl, {
-      headers: watchHeaders,
-      signal: AbortSignal.timeout(10_000),
-    }).then(async (r) => (r.ok ? r.text() : '')),
+    fetchTextWithOptionalProxy(canonicalUrl, watchHeaders, proxyUrl, 12_000),
   ]);
 
   const oembed = oembedResult.status === 'fulfilled' ? oembedResult.value : null;
@@ -178,10 +177,12 @@ export function parseNetscapeCookies(rawText: string): ParsedNetscapeCookie[] {
   const cookies: ParsedNetscapeCookie[] = [];
   for (const rawLine of rawText.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
+    if (!line) continue;
+    const isHttpOnly = /^#HttpOnly_/i.test(line);
+    if (line.startsWith('#') && !isHttpOnly) continue;
     const parts = line.split('\t');
     if (parts.length < 7) continue;
-    const domain = parts[0].toLowerCase();
+    const domain = parts[0].toLowerCase().replace(/^#httponly_/, '');
     const name = parts[5].trim();
     const value = parts[6].trim();
     if (!name) continue;
@@ -236,6 +237,10 @@ async function loadConfiguredYouTubeCookies(): Promise<{
   authorization?: string;
 } | null> {
   try {
+    const runtimeRaw = getRuntimeYouTubeCookiesRaw();
+    if (runtimeRaw) {
+      return buildYouTubeCookieHeaders(runtimeRaw);
+    }
     const cookiesPath = process.env.YTDLP_COOKIES_PATH?.trim() || config.ytdlpCookiesPath;
     if (cookiesPath) {
       const content = await fs.readFile(cookiesPath, 'utf8');
@@ -245,7 +250,11 @@ async function loadConfiguredYouTubeCookies(): Promise<{
     if (rawOrB64) {
       // Accept either raw Netscape cookies.txt text or base64-encoded cookies.txt
       const looksRaw = rawOrB64.includes('\t') && rawOrB64.includes('youtube.com');
-      const content = looksRaw ? rawOrB64 : Buffer.from(rawOrB64, 'base64').toString('utf8');
+      const cleanedB64 = rawOrB64
+        .replace(/-----BEGIN [^-]+-----/g, '')
+        .replace(/-----END [^-]+-----/g, '')
+        .replace(/\s+/g, '');
+      const content = looksRaw ? rawOrB64 : Buffer.from(cleanedB64, 'base64').toString('utf8');
       return buildYouTubeCookieHeaders(content);
     }
   } catch {
@@ -910,20 +919,23 @@ async function fetchBestCaptionTrack(
     return aAuto - bAuto;
   });
 
+  const proxyUrl = getConfiguredProxy();
+
   for (const track of sorted.slice(0, 3)) {
     if (!track.baseUrl) continue;
     const englishUrl = ensureEnglishCaptionUrl(track.baseUrl, track.languageCode);
     if (!englishUrl) continue;
     try {
-      const res = await fetch(englishUrl, {
-        headers: {
+      const xml = await fetchTextWithOptionalProxy(
+        englishUrl,
+        {
           'User-Agent': ANDROID_INNERTUBE_UA,
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),
         },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) continue;
-      const xml = await res.text();
+        proxyUrl,
+        10_000
+      );
+      if (!xml) continue;
       const segments = parseTimedTextXml(xml);
       if (segments.length > 0) {
         return segments;
@@ -951,6 +963,41 @@ interface ClientSpec {
 function getConfiguredProxy(): string | null {
   const raw = process.env.YTDLP_PROXY?.trim() || config.ytdlpProxy;
   return raw && isValidProxyUrl(raw) ? raw : null;
+}
+
+async function fetchTextWithOptionalProxy(
+  url: string,
+  headers: Record<string, string>,
+  proxyUrl: string | null,
+  timeoutMs: number
+): Promise<string> {
+  if (proxyUrl) {
+    try {
+      const maxTimeSec = String(Math.max(5, Math.ceil(timeoutMs / 1000)));
+      const args = ['-fsSL', '-4', '--max-time', maxTimeSec, '--proxy', proxyUrl];
+      for (const [key, value] of Object.entries(headers)) {
+        args.push('-H', `${key}: ${value}`);
+      }
+      args.push('--', url);
+      const { stdout } = await execFileAsync('curl', args, {
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: timeoutMs + 3_000,
+      });
+      return stdout;
+    } catch {
+      return '';
+    }
+  }
+
+  try {
+    const res = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return res.ok ? await res.text() : '';
+  } catch {
+    return '';
+  }
 }
 
 async function postJsonRequest(params: {
@@ -1032,14 +1079,12 @@ export async function fetchYouTubeVideoInfo(
     ...(authCookies?.cookieHeader ? { Cookie: authCookies.cookieHeader } : {}),
   };
 
+  const proxyUrl = getConfiguredProxy();
   const [oembedResult, htmlResult] = await Promise.allSettled([
     fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(10_000),
     }).then(async (r) => (r.ok ? ((await r.json()) as { title?: string; author_name?: string }) : null)),
-    fetch(canonicalUrl, {
-      headers: watchHeaders,
-      signal: AbortSignal.timeout(12_000),
-    }).then(async (r) => (r.ok ? r.text() : '')),
+    fetchTextWithOptionalProxy(canonicalUrl, watchHeaders, proxyUrl, 12_000),
   ]);
 
   const oembed = oembedResult.status === 'fulfilled' ? oembedResult.value : null;
@@ -1079,8 +1124,6 @@ export async function fetchYouTubeVideoInfo(
   const collectedCandidates: StreamCandidate[] = [];
   let transcript: TranscriptSegment[] = [];
   let botCheckBlocked = webPlayability.status === 'LOGIN_REQUIRED';
-
-  const proxyUrl = getConfiguredProxy();
 
   // Probe with the exact same GET headers & IP family used for downloading (no Range: bytes=0-0
   // mismatch, and only send Cookie when the client actually authenticated with cookies).

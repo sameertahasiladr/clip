@@ -17,6 +17,12 @@ import {
 import type { ClipJobQueue } from './queue/jobQueue.js';
 import type { JobStore } from './queue/jobStore.js';
 import { createSocialRouter } from './routes/social.js';
+import {
+  clearRuntimeYouTubeCookies,
+  getYouTubeCookiesStatus,
+  setRuntimeYouTubeCookies,
+} from './services/cookieStore.js';
+import { socialAccountStore } from './services/socialStore.js';
 import { inspectYouTubeCopyright } from './services/youtubeFetch.js';
 import type { ClipLength } from './types.js';
 import {
@@ -82,6 +88,78 @@ export function createApiRouter(deps: { store: JobStore; queue: ClipJobQueue }):
   });
 
   router.use('/social', createSocialRouter({ jobStore: store }));
+
+  const requireValidSession = (req: express.Request): void => {
+    const auth = req.headers.authorization;
+    const token = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (!token || !socialAccountStore.isValidSessionToken(token)) {
+      throw new AppError(
+        'Session expired or missing. Refresh the page and try again.',
+        401,
+        'UNAUTHORIZED'
+      );
+    }
+  };
+
+  // Returns safe non-secret status of server-side YouTube cookies & proxy configuration
+  router.get('/youtube-cookies', async (_req, res, next) => {
+    try {
+      const status = await getYouTubeCookiesStatus();
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Accepts Netscape cookies.txt (plain text or base64, max 512 KB), sanitizes to YouTube/Google rows only,
+  // and stores strictly in server memory for immediate use by yt-dlp and direct YouTube fetches.
+  router.post(
+    '/youtube-cookies',
+    express.text({
+      type: ['text/plain', 'application/octet-stream'],
+      limit: '512kb',
+    }),
+    async (req, res, next) => {
+      try {
+        requireValidSession(req);
+
+        const rawText =
+          typeof req.body === 'string'
+            ? req.body
+            : typeof req.body?.cookiesText === 'string'
+              ? req.body.cookiesText
+              : '';
+
+        const result = setRuntimeYouTubeCookies(rawText);
+        if (!result.valid) {
+          throw new AppError(result.error, 400, 'INVALID_COOKIES');
+        }
+
+        logger.info('Updated runtime YouTube cookies in server memory', {
+          cookieCount: result.cookieCount,
+          hasAuthSession: result.hasAuthSession,
+        });
+
+        const status = await getYouTubeCookiesStatus();
+        res.json(status);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // Clears runtime uploaded YouTube cookies from server memory
+  router.delete('/youtube-cookies', async (req, res, next) => {
+    try {
+      requireValidSession(req);
+      clearRuntimeYouTubeCookies();
+      logger.info('Cleared runtime YouTube cookies from server memory');
+      const status = await getYouTubeCookiesStatus();
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Fast pre-clip YouTube copyright & license check (checks channel, CC-BY vs Standard license, and music notices)
   router.post('/copyright-check', async (req, res, next) => {

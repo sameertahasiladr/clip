@@ -11,6 +11,13 @@ import {
   validateSelectedMoments,
 } from './validation.js';
 import {
+  clearRuntimeYouTubeCookies,
+  getRuntimeYouTubeCookiesRaw,
+  getYouTubeCookiesStatus,
+  sanitizeYouTubeCookiesText,
+  setRuntimeYouTubeCookies,
+} from './services/cookieStore.js';
+import {
   YTDLP_BEST_QUALITY_FORMAT,
   YTDLP_DOWNLOAD_STRATEGIES,
   YTDLP_QUALITY_SORT,
@@ -1076,6 +1083,50 @@ test('isActivelyLiveBroadcast allows completed past live stream VODs and blocks 
     true
   );
 });
+
+test('cookieStore sanitizes Netscape & base64 YouTube cookies, strips unrelated domains, and manages runtime state', async () => {
+  const sampleNetscape = [
+    '# Netscape HTTP Cookie File',
+    '.youtube.com\tTRUE\t/\tTRUE\t1799999999\tSAPISID\tabc123token',
+    '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1799999999\t__Secure-3PSID\txyz789secret',
+    '.example.com\tTRUE\t/\tTRUE\t1799999999\tUNRELATED\tshould-be-stripped',
+    '.google.com\tTRUE\t/\tTRUE\t1799999999\tNID\tnidvalue',
+  ].join('\n');
+
+  const sanitized = sanitizeYouTubeCookiesText(sampleNetscape);
+  assert.equal(sanitized.valid, true);
+  if (sanitized.valid) {
+    assert.equal(sanitized.cookieCount, 3);
+    assert.equal(sanitized.hasAuthSession, true);
+    assert.ok(!sanitized.normalizedNetscapeText.includes('example.com'));
+    assert.ok(!sanitized.normalizedNetscapeText.includes('UNRELATED'));
+    assert.ok(sanitized.normalizedNetscapeText.includes('SAPISID'));
+    assert.ok(sanitized.normalizedNetscapeText.includes('#HttpOnly_.youtube.com'));
+
+    const parsedHttpOnly = parseNetscapeCookies(sanitized.normalizedNetscapeText);
+    assert.ok(parsedHttpOnly.some((c) => c.name === '__Secure-3PSID'));
+  }
+
+  // Base64 input also decodes and saves cleanly
+  const b64 = Buffer.from(sampleNetscape, 'utf8').toString('base64');
+  const saved = setRuntimeYouTubeCookies(b64);
+  assert.equal(saved.valid, true);
+  assert.ok(getRuntimeYouTubeCookiesRaw()?.includes('SAPISID'));
+
+  const statusActive = await getYouTubeCookiesStatus();
+  assert.equal(statusActive.configured, true);
+  assert.equal(statusActive.source, 'uploaded');
+  assert.equal(statusActive.cookieCount, 3);
+  assert.equal(statusActive.hasAuthSession, true);
+
+  clearRuntimeYouTubeCookies();
+  assert.equal(getRuntimeYouTubeCookiesRaw(), null);
+
+  // Rejects non-Netscape or unrelated-only input
+  const invalid = sanitizeYouTubeCookiesText('.example.com\tTRUE\t/\tTRUE\t1799999999\tFOO\tbar');
+  assert.equal(invalid.valid, false);
+});
+
 
 
 

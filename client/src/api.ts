@@ -15,6 +15,7 @@ import type {
   SourceCopyrightInfo,
   UploadedAudioTrackResponse,
   VideoLayout,
+  YouTubeCookiesStatus,
   YouTubeUploadedVideoStatus,
 } from './types';
 import { validateYouTubeUrl } from './utils/youtube';
@@ -678,4 +679,147 @@ export async function fetchYouTubeUploadStatus(
 
   return data as YouTubeUploadedVideoStatus;
 }
+
+export async function fetchYouTubeCookiesStatus(): Promise<YouTubeCookiesStatus> {
+  if (isMockMode()) {
+    return {
+      configured: false,
+      source: 'none',
+      cookieCount: 0,
+      hasAuthSession: false,
+      updatedAt: null,
+      hasProxy: false,
+    };
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/youtube-cookies`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeCookiesStatus> & {
+    error?: string;
+  };
+
+  if (!response.ok || typeof data.configured !== 'boolean') {
+    throw new ApiError(
+      data.error ?? `Unable to check YouTube cookies status (HTTP ${response.status}).`,
+      response.status
+    );
+  }
+
+  return {
+    configured: data.configured,
+    source: data.source ?? 'none',
+    cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
+    hasAuthSession: Boolean(data.hasAuthSession),
+    updatedAt: data.updatedAt ?? null,
+    hasProxy: Boolean(data.hasProxy),
+  };
+}
+
+export async function saveYouTubeCookies(cookiesText: string): Promise<YouTubeCookiesStatus> {
+  if (isMockMode()) {
+    return {
+      configured: true,
+      source: 'uploaded',
+      cookieCount: 12,
+      hasAuthSession: true,
+      updatedAt: new Date().toISOString(),
+      hasProxy: false,
+    };
+  }
+
+  const sendSave = async (token: string) =>
+    fetch(`${API_BASE_URL}/api/youtube-cookies`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: cookiesText,
+    });
+
+  let token = await ensureSocialSessionToken();
+  let response = await sendSave(token);
+  if (response.status === 401) {
+    socialSessionToken = null;
+    token = await ensureSocialSessionToken();
+    response = await sendSave(token);
+  }
+
+  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeCookiesStatus> & {
+    error?: string;
+    code?: string;
+  };
+
+  if (!response.ok || typeof data.configured !== 'boolean') {
+    throw new ApiError(
+      data.error ?? `Unable to save YouTube cookies (HTTP ${response.status}).`,
+      response.status,
+      data.code
+    );
+  }
+
+  return {
+    configured: data.configured,
+    source: data.source ?? 'uploaded',
+    cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
+    hasAuthSession: Boolean(data.hasAuthSession),
+    updatedAt: data.updatedAt ?? null,
+    hasProxy: Boolean(data.hasProxy),
+  };
+}
+
+export async function clearYouTubeCookies(): Promise<YouTubeCookiesStatus> {
+  if (isMockMode()) {
+    return {
+      configured: false,
+      source: 'none',
+      cookieCount: 0,
+      hasAuthSession: false,
+      updatedAt: null,
+      hasProxy: false,
+    };
+  }
+
+  const sendDelete = async (token: string) =>
+    fetch(`${API_BASE_URL}/api/youtube-cookies`, {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+  let token = await ensureSocialSessionToken();
+  let response = await sendDelete(token);
+  if (response.status === 401) {
+    socialSessionToken = null;
+    token = await ensureSocialSessionToken();
+    response = await sendDelete(token);
+  }
+
+  const data = (await response.json().catch(() => ({}))) as Partial<YouTubeCookiesStatus> & {
+    error?: string;
+  };
+
+  if (!response.ok || typeof data.configured !== 'boolean') {
+    throw new ApiError(
+      data.error ?? `Unable to clear YouTube cookies (HTTP ${response.status}).`,
+      response.status
+    );
+  }
+
+  return {
+    configured: data.configured,
+    source: data.source ?? 'none',
+    cookieCount: typeof data.cookieCount === 'number' ? data.cookieCount : 0,
+    hasAuthSession: Boolean(data.hasAuthSession),
+    updatedAt: data.updatedAt ?? null,
+    hasProxy: Boolean(data.hasProxy),
+  };
+}
+
 
